@@ -402,7 +402,7 @@ body{display:flex;flex-direction:column}
       </div>
     </div>
 
-    <p class="text-sm text-center mt-12" style="color:var(--text3)">INVINCIBLE GYM v5.1.1<br>"It's not about how hard you hit. It's about how hard you can get hit and keep moving forward." — Rocky Balboa</p>
+    <p class="text-sm text-center mt-12" style="color:var(--text3)">INVINCIBLE GYM v5.1.2<br>"It's not about how hard you hit. It's about how hard you can get hit and keep moving forward." — Rocky Balboa</p>
   </div>
 </div>
 
@@ -2289,12 +2289,12 @@ App.workout = {
     this.autoSave();
     this.render();
     if (!set.done) return;
-    // En superserie, el descanso salta cuando están hechas las dos
+    // En superserie, el descanso salta cuando están hechas las dos.
+    // Solo si la pareja está justo encima o debajo y le toca esa misma serie.
     const ss = ex.rx && ex.rx.superset;
-    if (ss) {
-      const pending = this.active.exercises.some(o => o.rx && o.rx.superset === ss && o.sets[si] && !o.sets[si].done);
-      if (pending) return;
-    }
+    const list = this.active.exercises;
+    const mate = ss ? [list[ei - 1], list[ei + 1]].find(o => o && o.rx && o.rx.superset === ss && o.sets[si] && !o.sets[si].done && (si === 0 || !o.sets[si - 1] || o.sets[si - 1].done)) : null;
+    if (mate) { toast(`Superserie: ahora ${mate.name}`); return; }
     const restSecs = ex.isCompound ? App.settings.data.restCompound : App.settings.data.restAccessory;
     App.timer.start(restSecs);
   },
@@ -2836,6 +2836,7 @@ App.diet = {
           <input type="number" inputmode="decimal" step="0.1" class="input" id="bodyfatInput" placeholder="% grasa" style="flex:1">
           <button class="btn btn-secondary" style="width:auto" onclick="App.diet.saveWeight()">Registrar</button>
         </div>
+        <button class="btn-link mt-8" style="padding-left:0" onclick="App.diet.editWeights()">Editar o borrar registros</button>
       </div>
 
       <div class="card">
@@ -3067,6 +3068,37 @@ App.diet = {
     if (bf && bf > 0) await this.setValue('bodyfat', bf, '%');
     toast('Registrado');
     this.render();
+  },
+  async editWeights() {
+    const all = (await DB.getAll('metrics')).filter(m => m.type === 'weight' || m.type === 'bodyfat')
+      .sort((a, b) => b.date.localeCompare(a.date) || a.type.localeCompare(b.type)).slice(0, 30);
+    let html = '<h2>Peso y grasa</h2>';
+    if (!all.length) html += '<p class="text-sm" style="color:var(--text3)">Sin registros</p>';
+    all.forEach(m => {
+      html += `<div class="flex-between" style="gap:8px;padding:6px 0;border-bottom:1px solid var(--bg3)">
+        <span class="text-sm" style="flex:1">${formatDate(m.date)}</span>
+        <input type="number" inputmode="decimal" step="0.1" class="input" style="width:90px;padding:6px" value="${m.value}" onchange="App.diet.updateMetric('${m.id}',this.value)">
+        <span class="text-sm" style="width:24px;color:var(--text2)">${m.type === 'weight' ? 'kg' : '%'}</span>
+        <button class="btn btn-sm btn-danger" style="width:auto;padding:4px 10px" onclick="App.diet.deleteMetric('${m.id}')">&#10005;</button>
+      </div>`;
+    });
+    App.modal.open(html);
+  },
+  async updateMetric(id, value) {
+    const m = await DB.get('metrics', id);
+    const v = parseFloat(String(value).replace(',', '.'));
+    if (!m || !(v > 0)) { toast('Valor no válido'); return; }
+    m.value = v;
+    await DB.put('metrics', m);
+    toast('Guardado');
+    this.render();
+  },
+  async deleteMetric(id) {
+    const m = await DB.get('metrics', id);
+    if (!m || !confirm(`¿Borrar ${m.value} ${m.type === 'weight' ? 'kg' : '%'} del ${formatDate(m.date)}?`)) return;
+    await DB.del('metrics', id);
+    this.render();
+    this.editWeights();
   },
   async saveWaist() {
     const v = parseFloat($('waistInput').value);
