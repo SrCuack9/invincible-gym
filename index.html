@@ -5596,7 +5596,7 @@ App.health = {
     }
     (await App.diet.getAll('weight')).forEach(w => { weight[w.date] = w.value; });
     const mean = (obj, a, b) => { const v = Object.entries(obj).filter(([d, x]) => d >= a && d <= b && x != null).map(([, x]) => x); return v.length ? v.reduce((x, y) => x + y, 0) / v.length : null; };
-    const vals = type => Object.fromEntries(Object.values(this.days[type] || {}).map(m => [m.date, m.value]));
+    const vals = type => Object.fromEntries(Object.values(this.days[type] || {}).filter(m => !['steps', 'kcal_active', 'kcal_total'].includes(type) || m.date < today).map(m => [m.date, m.value]));
     const cols = ['sleep', 'steps', 'kcal_active', 'kcal_total', 'resthr', 'hrv', 'spo2'];
     let s = '\n--- SALUD (Health Connect: reloj y móvil) ---\n';
     s += 'Medias por semana (desde el lunes): sueño/noche · pasos/día · kcal actividad/día · kcal gastadas totales/día · pulso en reposo · HRV · oxígeno · kcal comidas/día (días completos) · peso medio · siestas\n';
@@ -5616,7 +5616,7 @@ App.health = {
       if (n) nights += `  ${d}: ${n.value ? hm(n.value) : 'sin noche registrada'}${n.deep || n.rem ? ` (profundo ${hm(n.deep)}, REM ${hm(n.rem)}, ligero ${hm(n.light)}, despierto ${hm(n.awake)})` : ''}${n.bed ? ` ${n.bed}→${n.wake}` : ''}${n.nap ? ` · siesta ${hm(n.nap)}` : ''}\n`;
       const row = ['steps', 'kcal_active', 'kcal_total'].map(c => this.fmt(c, this.days[c] && this.days[c][d] ? this.days[c][d].value : null));
       row.push(food[d] != null ? food[d] + ' kcal' : '—');
-      if (row.some(p => p !== '—')) days += `  ${d}: ${row.join(' · ')}\n`;
+      if (row.some(p => p !== '—')) days += `  ${d}${d === today ? ' (hoy, parcial)' : ''}: ${row.join(' · ')}\n`;
     }
     if (nights) s += 'Noches (fecha en que te despiertas; fases si el reloj las da):\n' + nights;
     if (days) s += 'Días (pasos · kcal actividad · kcal gastadas totales · kcal comidas):\n' + days;
@@ -5657,7 +5657,9 @@ App.health = {
       return;
     }
 
-    const tiles = Object.keys(HEALTH_INFO).filter(k => k !== 'kcal_total').map(k => [k, this.points(k, from, today), this.points(k, prevFrom, prevTo)]).filter(([, c]) => c.length);
+    // Pasos y calorías de hoy van a medias: fuera de las medias
+    const upTo = k => ['steps', 'kcal_active', 'kcal_total'].includes(k) ? addDays(today, -1) : today;
+    const tiles = Object.keys(HEALTH_INFO).filter(k => k !== 'kcal_total').map(k => [k, this.points(k, from, upTo(k)), this.points(k, prevFrom, prevTo)]).filter(([, c]) => c.length);
     html += `<div class="h-grid">${tiles.map(([k, c, p]) => this.tile(k, c, p)).join('')}</div>`;
 
     const sleep = Object.values(this.days.sleep || {}).filter(n => n.date >= from);
@@ -5683,17 +5685,17 @@ App.health = {
     }
 
     // Comido frente a gastado, en medias de 7 días
-    const burned = this.points('kcal_total', from, today);
+    const burned = this.points('kcal_total', from, addDays(today, -1));
     if (burned.length > 1) {
       const bands = await App.diet.macroBands();
       const eaten = [];
-      for (let d = from; d <= today; d = addDays(d, 1)) {
+      for (let d = from; d < today; d = addDays(d, 1)) {
         const day = await App.diet.getDayProtein(d);
         if (day.items.length && !App.diet.incomplete(day.kcal, bands)) eaten.push({date: d, v: day.kcal});
       }
       const roll = arr => arr.map(p => { const w = arr.filter(q => q.date > addDays(p.date, -7) && q.date <= p.date); return {date: p.date, v: Math.round(w.reduce((a, q) => a + q.v, 0) / w.length)}; });
       html += `<div class="card"><div class="card-title">⚡ ${eaten.length > 1 ? 'Comido y gastado' : 'Kcal gastadas'} (media 7 días)</div>
-        ${lineChart([{name: 'Gastadas (reloj)', color: '#f5a623', points: roll(burned), small: true}].concat(eaten.length > 1 ? [{name: 'Comidas (registradas)', color: '#27ae60', points: roll(eaten), small: true}] : []), {from, to: today, h: 130})}</div>`;
+        ${lineChart([{name: 'Gastadas', color: '#f5a623', points: roll(burned), small: true}].concat(eaten.length > 1 ? [{name: 'Comidas (registradas)', color: '#27ae60', points: roll(eaten), small: true}] : []), {from, to: today, h: 130})}</div>`;
     }
 
     const heart = [['resthr', 'Pulso en reposo'], ['hrv', 'HRV'], ['spo2', 'Oxígeno']].map(([k, l]) => [k, l, this.points(k, from, today)]).filter(([, , p]) => p.length > 1);
