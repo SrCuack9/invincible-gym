@@ -404,6 +404,7 @@ body{display:flex;flex-direction:column}
     <div class="card">
       <div class="card-title">Datos</div>
       <button class="btn btn-secondary mb-8" onclick="App.data.showImportCSV()">Importar CSV de FitNotes</button>
+      <button class="btn btn-secondary mb-8" onclick="App.scale.showImportCSV()">Importar CSV de Renpho</button>
       <button class="btn btn-danger" onclick="App.data.confirmReset()">Borrar todos los datos</button>
     </div>
 
@@ -427,7 +428,7 @@ body{display:flex;flex-direction:column}
       </div>
     </div>
 
-    <p class="text-sm text-center mt-12" style="color:var(--text3)">INVINCIBLE GYM v5.3.0<br>"It's not about how hard you hit. It's about how hard you can get hit and keep moving forward." — Rocky Balboa</p>
+    <p class="text-sm text-center mt-12" style="color:var(--text3)">INVINCIBLE GYM v6.0.0<br>"It's not about how hard you hit. It's about how hard you can get hit and keep moving forward." — Rocky Balboa</p>
   </div>
 </div>
 
@@ -1082,6 +1083,7 @@ App.timer = {
   start(seconds) {
     this.stop();
     this.remaining = seconds;
+    if (NATIVE) App.native.restAlarm(seconds);
     $('restTimer').classList.add('visible');
     this.update();
     this.interval = setInterval(() => {
@@ -1096,12 +1098,14 @@ App.timer = {
     }, 1000);
   },
   stop() {
+    if (NATIVE && this.interval && this.remaining > 0) App.native.restAlarm(0);
     clearInterval(this.interval);
     this.interval = null;
     $('restTimer').classList.remove('visible');
   },
   add(s) {
     this.remaining = Math.max(0, this.remaining + s);
+    if (NATIVE) App.native.restAlarm(this.remaining);
     this.update();
   },
   update() {
@@ -1998,6 +2002,7 @@ App.notif = {
     try {
       const items = await this.build();
       await DB.put('settings', {key: 'notifQueue', value: items});
+      if (NATIVE) { await App.native.schedule(items); return; }
       this._timers.forEach(t => clearTimeout(t));
       this._timers = [];
       items.forEach(n => {
@@ -2018,6 +2023,13 @@ App.notif = {
   },
 
   async enable() {
+    if (NATIVE) {
+      if ((await Capacitor.Plugins.LocalNotifications.requestPermissions()).display !== 'granted') { toast('Permiso denegado'); return; }
+      await this.refresh();
+      toast('Notificaciones activadas');
+      this.renderSettings();
+      return;
+    }
     if (!('Notification' in window)) { toast('Este navegador no admite notificaciones'); return; }
     const perm = await Notification.requestPermission();
     if (perm !== 'granted') { toast('Permiso denegado'); return; }
@@ -2030,10 +2042,10 @@ App.notif = {
     this.renderSettings();
   },
 
-  renderSettings() {
+  async renderSettings() {
     if (!$('notifCard')) return;
     const p = this.prefs();
-    const granted = ('Notification' in window) && Notification.permission === 'granted';
+    const granted = NATIVE ? await App.native.notifGranted() : ('Notification' in window) && Notification.permission === 'granted';
     const row = (k, label) => `<div class="flex-between" style="margin-bottom:8px;gap:8px">
       <label class="text-sm" style="display:flex;align-items:center;gap:8px;flex:1"><input type="checkbox" id="nt_${k}" ${p[k].on ? 'checked' : ''} onchange="App.notif.save()"> ${label}</label>
       <input type="time" class="input" id="nh_${k}" value="${p[k].time}" style="width:110px;padding:6px 8px" onchange="App.notif.save()">
@@ -3116,6 +3128,7 @@ App.diet = {
           <input type="number" inputmode="decimal" step="0.1" class="input" id="bodyfatInput" placeholder="% grasa" style="flex:1">
           <button class="btn btn-secondary" style="width:auto" onclick="App.diet.saveWeight()">Registrar</button>
         </div>
+        ${NATIVE ? `<button class="btn btn-secondary mt-8" onclick="App.scale.sync(true)">Traer de la báscula</button>` : ''}
         <button class="btn-link mt-8" style="padding-left:0" onclick="App.diet.editWeights()">Editar o borrar registros</button>
       </div>
 
@@ -4922,6 +4935,7 @@ App.claude = {
 
   async downloadFullExport() {
     const text = await this._buildFullExport();
+    if (NATIVE) { await App.native.shareFile(`invincible_coach_${todayStr()}.txt`, text, 'Volcado para el entrenador'); return; }
     const blob = new Blob([text], {type: 'text/plain;charset=utf-8'});
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -5230,6 +5244,127 @@ App.repair = {
 };
 
 // ============================================================
+// APP ANDROID: avisos y archivos con los plugins de Capacitor
+// ============================================================
+const NATIVE = !!(window.Capacitor && Capacitor.isNativePlatform && Capacitor.isNativePlatform());
+
+App.native = {
+  // Escribe el texto en un archivo y abre "Compartir" (Drive, correo...)
+  async shareFile(name, text, title) {
+    const {uri} = await Capacitor.Plugins.Filesystem.writeFile({path: name, data: text, directory: 'CACHE', encoding: 'utf8'});
+    try {
+      await Capacitor.Plugins.Share.share({title, dialogTitle: title, files: [uri]});
+      return true;
+    } catch (e) {
+      return false;
+    }
+  },
+
+  async notifGranted() {
+    return (await Capacitor.Plugins.LocalNotifications.checkPermissions()).display === 'granted';
+  },
+
+  // Sustituye los avisos programados por los de la cola
+  async schedule(items) {
+    const LN = Capacitor.Plugins.LocalNotifications;
+    if (!(await this.notifGranted())) return;
+    const pending = (await LN.getPending()).notifications.filter(n => n.id !== 1);
+    if (pending.length) await LN.cancel({notifications: pending.map(n => ({id: n.id}))});
+    const next = items.filter(n => n.at > Date.now()).map(n => ({
+      id: [...n.id].reduce((h, c) => (h * 31 + c.charCodeAt(0)) | 0, 7),
+      title: n.title, body: n.body, schedule: {at: new Date(n.at), allowWhileIdle: true},
+    }));
+    if (next.length) await LN.schedule({notifications: next});
+  },
+
+  // Aviso de fin de descanso, aunque la pantalla esté apagada (0 = quitarlo)
+  // Van en cola para que un "quitar" no llegue después del "poner" siguiente
+  restAlarm(seconds) {
+    const LN = Capacitor.Plugins.LocalNotifications;
+    const at = new Date(Date.now() + seconds * 1000);
+    this._rest = (this._rest || Promise.resolve()).then(async () => {
+      if (!(await this.notifGranted())) return;
+      await LN.cancel({notifications: [{id: 1}]});
+      if (seconds > 0) await LN.schedule({notifications: [{id: 1, title: 'INVINCIBLE GYM', body: 'Descanso terminado!', schedule: {at, allowWhileIdle: true}}]});
+    }).catch(e => console.error(e));
+  },
+};
+
+// ============================================================
+// BÁSCULA: Health Connect (app Android) y CSV de Renpho
+// ============================================================
+App.scale = {
+  // Un dato por día; si ese día ya hay uno (por ejemplo, apuntado a mano) se deja como está
+  async put(type, date, value, unit, source) {
+    if (await DB.get('metrics', `${type}_${date}`)) return false;
+    await DB.put('metrics', {id: `${type}_${date}`, type, date, value: Math.round(value * 100) / 100, unit, source});
+    return true;
+  },
+
+  async sync(ask) {
+    try {
+      const H = Capacitor.Plugins.Health;
+      const read = ['weight', 'bodyFat'];
+      let st = await H.checkAuthorization({read, write: []});
+      if (st.readAuthorized.length < read.length) {
+        if (!ask) return;
+        st = await H.requestAuthorization({read, write: [], requestHistoryAccess: true});
+        if (st.readAuthorized.length < read.length) { toast('Sin permiso para leer Health Connect'); return; }
+      }
+      const last = (await DB.get('settings', 'scaleSync'))?.value;
+      const from = last ? new Date(new Date(last).getTime() - 3 * 864e5).toISOString() : '2020-01-01T00:00:00Z';
+      let n = 0;
+      for (const [hc, type, unit] of [['weight', 'weight', 'kg'], ['bodyFat', 'bodyfat', '%']]) {
+        const r = await H.readSamples({dataType: hc, startDate: from, endDate: new Date().toISOString(), limit: 1000, ascending: true});
+        for (const s of r.samples) {
+          if (await this.put(type, ymd(new Date(s.startDate)), s.value, unit, s.sourceId || 'healthconnect')) n++;
+        }
+      }
+      await DB.put('settings', {key: 'scaleSync', value: new Date().toISOString()});
+      if (n && $('screenDiet').classList.contains('active')) App.diet.render();
+      if (n || ask) toast(n ? `Báscula: ${n} datos nuevos` : 'Báscula: nada nuevo');
+    } catch (e) {
+      console.error(e);
+      if (ask) toast('Error al leer Health Connect');
+    }
+  },
+
+  showImportCSV() {
+    App.modal.open(`
+      <h2>Importar CSV de Renpho</h2>
+      <input type="file" accept=".csv,text/csv,text/plain" class="input" onchange="App.scale.importCSV(this.files[0])">
+    `);
+  },
+
+  // Exportado desde Renpho Health. Peso y grasa van a sus registros; la fila entera se guarda aparte
+  async importCSV(file) {
+    if (!file) return;
+    const lines = (await file.text()).replace(/^\uFEFF/, '').split('\n').map(l => l.trim()).filter(l => l);
+    const head = lines[0].split(',');
+    const iDate = head.indexOf('Fecha'), iTime = head.indexOf('Hora');
+    const iW = head.findIndex(h => h.startsWith('Peso(kg)'));
+    const iF = head.findIndex(h => h.startsWith('Porcentaje de grasa corporal'));
+    if (iDate < 0 || iW < 0) { toast('No reconozco este CSV'); return; }
+    const rows = lines.slice(1).map(l => l.split(',')).filter(p => /^\d{4}\.\d{2}\.\d{2}$/.test(p[iDate]) && parseFloat(p[iW]) > 0)
+      .sort((a, b) => (a[iDate] + a[iTime]).localeCompare(b[iDate] + b[iTime]));
+    let n = 0;
+    for (const p of rows) {
+      const date = p[iDate].replace(/\./g, '-');
+      const w = parseFloat(p[iW]), f = iF >= 0 ? parseFloat(p[iF]) : NaN;
+      if (await this.put('weight', date, w, 'kg', 'renpho_csv')) n++;
+      if (f > 0) await this.put('bodyfat', date, f, '%', 'renpho_csv');
+      if (!(await DB.get('metrics', 'renpho_' + date))) {
+        const values = {};
+        head.forEach((h, i) => { const v = parseFloat(p[i]); if (h && h !== 'No.' && i !== iDate && i !== iTime && !isNaN(v)) values[h] = v; });
+        await DB.put('metrics', {id: 'renpho_' + date, type: 'renpho', date, time: p[iTime], values});
+      }
+    }
+    App.modal.forceClose();
+    toast(`Renpho: ${rows.length} pesajes leídos, ${n} nuevos`);
+  },
+};
+
+// ============================================================
 // COPIA DE SEGURIDAD
 // ============================================================
 const STORES = ['exercises', 'routines', 'workouts', 'goals', 'metrics', 'settings'];
@@ -5256,6 +5391,12 @@ App.backup = {
 
   // En el móvil abre "Compartir" (Drive, correo...); si no se puede, lo descarga
   async save() {
+    if (NATIVE) {
+      if (!(await App.native.shareFile(`invincible_gym_${todayStr()}.txt`, await this.json(), 'Copia Invincible Gym'))) return;
+      await this.mark('share');
+      toast('Copia guardada');
+      return;
+    }
     const file = new File([await this.json()], `invincible_gym_${todayStr()}.txt`, {type: 'text/plain'});
     if (navigator.canShare && navigator.canShare({files: [file]})) {
       try {
@@ -5296,6 +5437,7 @@ App.backup = {
 // ============================================================
 App.data = {
   async exportJSON() {
+    if (NATIVE) { await App.backup.save(); return; }
     const blob = new Blob([await App.backup.json()], {type: 'application/json'});
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -5667,6 +5809,12 @@ async function init() {
   else App.home.render();
 
   handleDeepLink();
+
+  // App Android: trae los pesajes nuevos al abrir y al volver a la app
+  if (NATIVE) {
+    App.scale.sync(false);
+    document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') App.scale.sync(false); });
+  }
 
   if ('serviceWorker' in navigator) {
     navigator.serviceWorker.register('./sw.js').then(reg => {

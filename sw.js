@@ -1,4 +1,4 @@
-const CACHE_NAME = 'invincible-gym-v29';
+const CACHE_NAME = 'invincible-gym-v30';
 const ASSETS = ['./index.html', './manifest.json'];
 
 self.addEventListener('install', e => {
