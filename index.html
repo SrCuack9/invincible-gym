@@ -434,7 +434,7 @@ body{display:flex;flex-direction:column}
       </div>
     </div>
 
-    <p class="text-sm text-center mt-12" style="color:var(--text3)">INVINCIBLE GYM v6.1.1<br>"It's not about how hard you hit. It's about how hard you can get hit and keep moving forward." — Rocky Balboa</p>
+    <p class="text-sm text-center mt-12" style="color:var(--text3)">INVINCIBLE GYM v6.2.0<br>"It's not about how hard you hit. It's about how hard you can get hit and keep moving forward." — Rocky Balboa</p>
   </div>
 </div>
 
@@ -4298,7 +4298,7 @@ App.history = {
       const badge = MODE_BADGE[w.mode] || '';
       if (w.mode === 'cardio') {
         const c = w.cardio || {};
-        const sub = [c.distance ? c.distance + ' km' : '', c.duration ? c.duration + ' min' : '', c.maxRpm ? c.maxRpm + ' rpm' : ''].filter(Boolean).join(' · ');
+        const sub = [c.distance ? c.distance + ' km' : '', c.duration ? c.duration + ' min' : '', c.maxRpm ? c.maxRpm + ' rpm' : '', w.watch ? '⌚' : ''].filter(Boolean).join(' · ');
         return `
         <div class="history-item" onclick="App.history.detail('${w.id}')">
           <div>
@@ -4333,6 +4333,9 @@ App.history = {
       if (c.duration) html += `<div class="text-sm" style="color:var(--text2)">Duración: ${c.duration} min</div>`;
       if (c.distance && c.duration) html += `<div class="text-sm" style="color:var(--text2)">Ritmo: ${(c.duration / c.distance).toFixed(1)} min/km</div>`;
       if (c.maxRpm) html += `<div class="text-sm" style="color:var(--text2)">RPM máx: ${c.maxRpm}</div>`;
+      if (c.kcal) html += `<div class="text-sm" style="color:var(--text2)">Kcal: ${c.kcal}</div>`;
+      if (w.hr) html += `<div class="text-sm" style="color:#e74c3c">♥ media ${w.hr.avg} · máx ${w.hr.max}</div>`;
+      if (w.watch) html += `<div class="text-sm mt-8" style="color:var(--text3)">⌚ Del reloj</div>`;
       if (c.note) html += `<div class="text-sm mt-12" style="color:var(--gold);font-style:italic">${c.note}</div>`;
       html += `<button class="btn btn-danger mt-12" onclick="App.history.deleteWorkout('${w.id}')">Eliminar</button>`;
       App.modal.open(html);
@@ -4360,6 +4363,10 @@ App.history = {
   async deleteWorkout(id) {
     if (!confirm('¿Eliminar este entreno?')) return;
     await DB.del('workouts', id);
+    if (id.startsWith('hc_')) {
+      const ignored = (await DB.get('settings', 'watchIgnored'))?.value || [];
+      await DB.put('settings', {key: 'watchIgnored', value: [...ignored, id]});
+    }
     App.modal.forceClose();
     this.render();
     toast('Entreno eliminado');
@@ -4601,7 +4608,7 @@ App.claude = {
       summary += `\n[${w.date}] ${modeTag(w.mode)}${w.routineName}${w.mode === 'cardio' ? '' : ' · ' + gymOf(w)}${rtag}${App.health.hrTag(w)}\n`;
       if (w.mode === 'cardio') {
         const c = w.cardio || {};
-        summary += `  ${[c.distance ? c.distance + ' km' : '', c.duration ? c.duration + ' min' : '', c.maxRpm ? c.maxRpm + ' rpm máx' : ''].filter(Boolean).join(', ')}\n`;
+        summary += `  ${[c.distance ? c.distance + ' km' : '', c.duration ? c.duration + ' min' : '', c.maxRpm ? c.maxRpm + ' rpm máx' : '', c.kcal ? c.kcal + ' kcal' : '', w.watch ? 'registrado por el reloj' : ''].filter(Boolean).join(', ')}\n`;
         if (c.note) summary += `    Nota: ${c.note}\n`;
         return;
       }
@@ -4758,7 +4765,7 @@ App.claude = {
       s += `\n[${w.date}] ${modeTag(w.mode)}${w.routineName}${w.mode === 'cardio' ? '' : ' · ' + gymOf(w)}${App.health.hrTag(w)}\n`;
       if (w.mode === 'cardio') {
         const c = w.cardio || {};
-        s += `  ${[c.distance ? c.distance + ' km' : '', c.duration ? c.duration + ' min' : '', c.maxRpm ? c.maxRpm + ' rpm' : ''].filter(Boolean).join(', ')}\n`;
+        s += `  ${[c.distance ? c.distance + ' km' : '', c.duration ? c.duration + ' min' : '', c.maxRpm ? c.maxRpm + ' rpm' : '', c.kcal ? c.kcal + ' kcal' : '', w.watch ? 'registrado por el reloj' : ''].filter(Boolean).join(', ')}\n`;
         if (c.note) s += `  Nota: ${c.note}\n`;
         return;
       }
@@ -5382,7 +5389,12 @@ App.scale = {
 // SALUD: sueño, pasos, calorías y pulso desde Health Connect
 // ============================================================
 // Se guarda un resumen por día en metrics (sleep_<fecha>, steps_<fecha>...) y el pulso de cada entreno en workout.hr
-const HEALTH_READ = ['steps', 'calories', 'totalCalories', 'sleep', 'heartRate', 'restingHeartRate', 'heartRateVariability', 'oxygenSaturation'];
+const HEALTH_READ = ['steps', 'calories', 'totalCalories', 'sleep', 'heartRate', 'restingHeartRate', 'heartRateVariability', 'oxygenSaturation', 'workouts'];
+const WATCH_TYPES = {running: 'Carrera', runningTreadmill: 'Cinta', bikingStationary: 'Spinning', cycling: 'Bici', elliptical: 'Elíptica', rowing: 'Remo', rowingMachine: 'Remo',
+  walking: 'Caminar', hiking: 'Senderismo', swimming: 'Natación', swimmingPool: 'Natación', swimmingOpenWater: 'Natación', tennis: 'Tenis', squash: 'Squash',
+  racquetball: 'Raqueta', badminton: 'Bádminton', paddleSports: 'Pádel', pickleball: 'Pickleball', soccer: 'Fútbol', basketball: 'Baloncesto', yoga: 'Yoga',
+  stretching: 'Estiramientos', highIntensityIntervalTraining: 'HIIT', stairClimbing: 'Escaleras', stairClimbingMachine: 'Escaleras', jumpRope: 'Comba', other: 'Otro'};
+const STRENGTH_TYPES = ['strengthTraining', 'traditionalStrengthTraining', 'functionalStrengthTraining', 'weightlifting', 'calisthenics', 'coreTraining'];
 const HEALTH_INFO = {
   sleep: {name: 'Sueño', icon: '😴', color: '#9b59b6'},
   steps: {name: 'Pasos', icon: '👣', color: '#3b82f6'},
@@ -5478,6 +5490,8 @@ App.health = {
         }
       }
 
+      if (ok.includes('workouts')) await this.importWorkouts(H, start, end);
+
       if (ok.includes('heartRate')) {
         // Solo se mira el pulso de los entrenos de días que tienen pulso
         const r0 = await H.queryAggregated({dataType: 'heartRate', startDate: start, endDate: end, bucket: 'day', aggregation: 'max'});
@@ -5499,6 +5513,34 @@ App.health = {
       if (ask) toast('Error al leer Health Connect');
     }
     this.busy = false;
+  },
+
+  // Actividades que grabó el reloj y no están en la app: entran como cardio.
+  // Fuera: lo de otras apps (Google Fit apunta solo cada paseo), menos de 10 min, fuerza (eso se apunta en la app),
+  // lo que coincide con un entreno de la app y lo que se borró.
+  async importWorkouts(H, start, end) {
+    const r = await H.queryWorkouts({startDate: start, endDate: end, limit: 1000, ascending: true});
+    const ignored = (await DB.get('settings', 'watchIgnored'))?.value || [];
+    const all = await DB.getAll('workouts');
+    let n = 0;
+    for (const s of r.workouts) {
+      const id = 'hc_' + s.platformId, t0 = Date.parse(s.startDate), t1 = Date.parse(s.endDate);
+      if (!/huawei|healthsync/i.test(s.sourceId || '') || s.duration < 600 || STRENGTH_TYPES.includes(s.workoutType)) continue;
+      if (ignored.includes(id) || all.some(w => w.id === id)) continue;
+      const date = ymd(new Date(t0));
+      const same = all.some(w => w.startedAt ? Date.parse(w.startedAt) < t1 && Date.parse(w.startedAt) + (w.duration || 0) * 1000 > t0 : w.mode === 'cardio' && w.date === date);
+      if (same) continue;
+      const type = WATCH_TYPES[s.workoutType] || s.workoutType;
+      const w = {id, mode: 'cardio', routineId: 'cardio', routineName: 'Cardio · ' + type, date, startedAt: s.startDate, duration: Math.round(s.duration), watch: true, exercises: [],
+        cardio: {type, distance: s.totalDistance ? Math.round(s.totalDistance / 100) / 10 : 0, duration: Math.round(s.duration / 60), maxRpm: 0, note: '', kcal: s.totalEnergyBurned ? Math.round(s.totalEnergyBurned) : 0}};
+      await DB.put('workouts', w);
+      all.push(w);
+      n++;
+    }
+    if (n) {
+      toast(`⌚ ${n} ${n === 1 ? 'actividad del reloj añadida' : 'actividades del reloj añadidas'}`);
+      if ($('screenHome').classList.contains('active')) App.home.render();
+    }
   },
 
   // Siesta: lo que empieza entre las 9:00 y las 20:00. Lo demás es la noche del día en que te despiertas
