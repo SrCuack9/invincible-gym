@@ -434,7 +434,7 @@ body{display:flex;flex-direction:column}
       </div>
     </div>
 
-    <p class="text-sm text-center mt-12" style="color:var(--text3)">INVINCIBLE GYM v6.1.0<br>"It's not about how hard you hit. It's about how hard you can get hit and keep moving forward." — Rocky Balboa</p>
+    <p class="text-sm text-center mt-12" style="color:var(--text3)">INVINCIBLE GYM v6.1.1<br>"It's not about how hard you hit. It's about how hard you can get hit and keep moving forward." — Rocky Balboa</p>
   </div>
 </div>
 
@@ -5440,11 +5440,26 @@ App.health = {
       const start = new Date(from + 'T00:00:00').toISOString(), end = new Date().toISOString();
       const put = (type, date, value, extra) => DB.put('metrics', {id: `${type}_${date}`, type, date, value, ...extra});
 
-      // Pasos y calorías: Health Connect suma por día y quita lo repetido entre apps (móvil y reloj)
+      // Pasos y calorías: se suma cada app por separado y se elige una por día.
+      // Pasos: la que más cuente (en cinta el móvil no se entera). Calorías: el reloj si ese día las tiene.
       for (const [hc, type] of [['steps', 'steps'], ['calories', 'kcal_active'], ['totalCalories', 'kcal_total']]) {
         if (!ok.includes(hc)) continue;
-        const r = await H.queryAggregated({dataType: hc, startDate: start, endDate: end, bucket: 'day', aggregation: 'sum'});
-        for (const s of r.samples) if (s.value > 0) await put(type, midDay(s), Math.round(s.value));
+        const by = {}, seen = new Set();
+        for (let a = from; a <= todayStr(); a = addDays(a, 31)) {
+          const r = await H.readSamples({dataType: hc, startDate: new Date(a + 'T00:00:00').toISOString(), endDate: new Date(addDays(a, 31) + 'T00:00:00').toISOString(), limit: 50000, ascending: true});
+          r.samples.forEach(s => {
+            if (seen.has(s.platformId)) return;
+            seen.add(s.platformId);
+            const d = ymd(new Date(s.startDate)), k = s.sourceId || '?';
+            (by[d] = by[d] || {})[k] = (by[d][k] || 0) + s.value;
+          });
+        }
+        for (const [d, srcs] of Object.entries(by)) {
+          if (d < from) continue;
+          const list = Object.entries(srcs).sort((x, y) => y[1] - x[1]);
+          const pick = (type !== 'steps' && list.find(([k]) => /huawei|healthsync/i.test(k))) || list[0];
+          if (pick[1] > 0) await put(type, d, Math.round(pick[1]), {src: pick[0]});
+        }
       }
 
       if (ok.includes('sleep')) {
