@@ -260,6 +260,7 @@ body{display:flex;flex-direction:column}
   <div class="screen active" id="screenHome">
     <div class="quote" id="dailyQuote"></div>
     <div id="resumeBanner"></div>
+    <div id="backupReminder"></div>
     <div id="planSection"></div>
     <div id="routineSection">
       <div class="flex-between mb-16">
@@ -288,6 +289,7 @@ body{display:flex;flex-direction:column}
       <div>
         <h2 id="workoutTitle" style="font-size:16px;font-weight:700"></h2>
         <p id="workoutTimer" class="text-sm" style="color:var(--text2)"></p>
+        <button id="workoutGym" class="btn-link" style="padding-left:0" onclick="App.workout.chooseGym()"></button>
       </div>
       <button class="btn btn-sm btn-secondary" onclick="App.workout.addExercise()">+ Ejercicio</button>
     </div>
@@ -383,9 +385,15 @@ body{display:flex;flex-direction:column}
     </div>
 
     <div class="card">
+      <div class="card-title">Copia de seguridad</div>
+      <p class="text-sm mb-8" id="backupInfo" style="color:var(--text2)"></p>
+      <button class="btn btn-primary mb-8" onclick="App.backup.save()">Hacer copia ahora</button>
+      <button class="btn btn-secondary mb-8" onclick="App.data.exportJSON()">Descargar copia</button>
+      <button class="btn btn-secondary" onclick="App.data.showRestore()">Restaurar una copia</button>
+    </div>
+
+    <div class="card">
       <div class="card-title">Datos</div>
-      <button class="btn btn-secondary mb-8" onclick="App.data.exportJSON()">Exportar datos (JSON)</button>
-      <button class="btn btn-secondary mb-8" onclick="App.data.showRestore()">Restaurar backup (JSON)</button>
       <button class="btn btn-secondary mb-8" onclick="App.data.showImportCSV()">Importar CSV de FitNotes</button>
       <button class="btn btn-danger" onclick="App.data.confirmReset()">Borrar todos los datos</button>
     </div>
@@ -402,7 +410,7 @@ body{display:flex;flex-direction:column}
       </div>
     </div>
 
-    <p class="text-sm text-center mt-12" style="color:var(--text3)">INVINCIBLE GYM v5.1.3<br>"It's not about how hard you hit. It's about how hard you can get hit and keep moving forward." — Rocky Balboa</p>
+    <p class="text-sm text-center mt-12" style="color:var(--text3)">INVINCIBLE GYM v5.2.0<br>"It's not about how hard you hit. It's about how hard you can get hit and keep moving forward." — Rocky Balboa</p>
   </div>
 </div>
 
@@ -1026,7 +1034,7 @@ App.nav = function(screenId) {
   if (screenId === 'screenGoals') App.goals.render();
   if (screenId === 'screenDiet') App.diet.render();
   if (screenId === 'screenKbProgram') App.kbProgram.render();
-  if (screenId === 'screenSettings') App.notif.renderSettings();
+  if (screenId === 'screenSettings') { App.notif.renderSettings(); App.backup.renderSettings(); }
   if (screenId === 'screenCalendar') App.cal.render();
   history.pushState({screen: screenId}, '', '');
 };
@@ -1143,6 +1151,7 @@ App.home = {
     }
 
     await this.renderLastWorkouts();
+    $('backupReminder').innerHTML = await App.backup.reminder();
   },
 
   async getPlan() {
@@ -1496,12 +1505,11 @@ App.cal = {
   async previewHtml(id) {
     const routine = await DB.get('routines', id);
     if (!routine) return '';
-    const rxMap = await App.prog.all();
-    const exMap = {};
-    (await DB.getAll('exercises')).forEach(e => exMap[e.id] = e);
+    const c = await App.prog.ctx();
+    const exMap = c.exs;
     return routine.exercises.map(re => {
-      const rx = App.prog.pick(re, routine, rxMap);
-      const kg = rx.weights && new Set(rx.weights).size > 1 ? rx.weights.map(fmtKg).join('/') + ' kg' : (rx.weight ? fmtKg(rx.weight) + ' kg' : 'corporal');
+      const rx = App.prog.pick(re, routine, c);
+      const kg = rx.weight == null ? 'calibrar' : rx.weights && new Set(rx.weights).size > 1 ? rx.weights.map(fmtKg).join('/') + ' kg' : (rx.weight ? fmtKg(rx.weight) + ' kg' : 'corporal');
       const cue = CUES[rx.cue] ? CUES[rx.cue][0] + ' ' : '';
       return `<div class="flex-between" style="padding:6px 0;border-bottom:1px solid var(--bg3);gap:8px">
         <span class="text-sm">${(exMap[re.exerciseId] && exMap[re.exerciseId].name) || re.exerciseId}${rx.superset ? ` <span style="color:var(--text3)">${rx.superset}</span>` : ''}</span>
@@ -1525,7 +1533,8 @@ App.cal = {
     const note = weeks[0].note;
 
     let html = `<div class="card">
-      <div class="flex-between"><div class="card-title" style="margin-bottom:0">Hoy</div><span class="text-sm" style="color:var(--text2)">${shortDate(ctx.today)}</span></div>`;
+      <div class="flex-between"><div class="card-title" style="margin-bottom:0">Hoy</div><span class="text-sm" style="color:var(--text2)">${shortDate(ctx.today)}</span></div>
+      <button class="btn-link" style="padding-left:0" onclick="App.workout.chooseGym()">📍 ${App.settings.data.gym || HOME_GYM}</button>`;
     if (note && note.label) html += `<div class="text-sm" style="color:var(--gold);font-weight:700;margin-top:4px">${note.label}</div>`;
     if (today.done.length) {
       html += `<p style="margin-top:10px;color:var(--green);font-weight:700">✓ ${today.done.map(w => w.routineName).join(' + ')}</p>`;
@@ -1741,17 +1750,80 @@ App.cal = {
 // PROGRESIÓN AUTOMÁTICA (cuando el entrenador no ha pautado esa sesión)
 // ============================================================
 const BAR_IDS = ['press_banca', 'press_inclinado_multi', 'press_militar_multi', 'sentadilla', 'peso_muerto', 'barra_recta'];
+const HOME_GYM = 'Madrid';
+const EQUIPMENT = {machine: 'Máquina', cable: 'Polea', barbell: 'Barra', dumbbell: 'Mancuernas', bodyweight: 'Peso corporal'};
+const gymOf = w => (w && w.gym) || HOME_GYM;
+const isMachine = ex => !!ex && (ex.equipment === 'machine' || ex.equipment === 'cable');
+
+// Tipo de equipo de un ejercicio: primero los conocidos, luego por el nombre
+function guessEquipment(e) {
+  const EQ = {
+    machine: ['maq_press_declinado', 'seated_fly', 'press_inclinado_maq', 'press_inclinado_multi', 'remo_sentado_maq', 'remo_uni', 'rear_delt', 'press_militar_maq', 'press_militar_multi', 'maquina_fondos', 'maq_predicador', 'sentadilla_pendulo', 'prensa_tumbado', 'prensa_sentado', 'prensa_uni', 'leg_ext', 'leg_ext_uni', 'leg_curl', 'leg_curl_uni', 'gemelos_prensa', 'soleo', 'abductores', 'adductores'],
+    cable: ['pecho_bajo_polea', 'remo_intermedio', 'remo_ancho', 'remo_peq', 'jalon_ancho', 'jalon_supino', 'polea_alta', 'hombro_lat_polea', 'triceps_katana', 'triceps_bajo', 'bayesiano', 'face_pull'],
+    barbell: ['press_banca', 'barra_trapecios', 'barra_recta', 'sentadilla', 'peso_muerto'],
+    dumbbell: ['press_militar_manc', 'curl_manc', 'curl_martillo', 'encogimiento_manc'],
+    bodyweight: ['flexiones', 'dominadas', 'levantar_piernas', 'abdominales', 'gemelo_escalon'],
+  };
+  const known = Object.keys(EQ).find(k => EQ[k].includes(e.id));
+  if (known) return known;
+  if (e.equip === 'kb') return 'dumbbell';
+  if (e.equip === 'cali' || e.equip === 'banda') return 'bodyweight';
+  const n = (e.name || '').toLowerCase();
+  if (/polea|cable|jal[oó]n|face pull|bayesiano|katana/.test(n)) return 'cable';
+  if (/m[aá]quina|maq\b|prensa|multipower|smith|p[eé]ndulo|leg curl|leg ext|abductor|adductor/.test(n)) return 'machine';
+  if (/mancuerna|manc\b|martillo/.test(n)) return 'dumbbell';
+  if (/barra|banca|sentadilla|peso muerto/.test(n)) return 'barbell';
+  if (/dominada|flexi[oó]n|fondos|plancha|banda/.test(n)) return 'bodyweight';
+  return null;
+}
 
 App.prog = {
   // Mismo ejercicio con otro rango de reps (día ligero/pesado) progresa por separado
-  key(re) { return `${re.exerciseId}|${re.repsMin}-${re.repsMax}`; },
+  // gk: gimnasio de esa pauta en máquinas fuera de Madrid (vacío en Madrid)
+  key(re) { return `${re.exerciseId}|${re.repsMin}-${re.repsMax}${re.gk ? '|' + re.gk : ''}`; },
 
   async all() { return (await DB.get('settings', 'nextRx'))?.value || {}; },
 
-  // Pauta de la sesión: la del entrenador si es más reciente que la última calculada por la app
-  pick(re, routine, map) {
-    const rx = {sets: re.sets, repsMin: re.repsMin, repsMax: re.repsMax, weight: re.weight, weights: re.weights || null, cue: re.cue || null, note: re.note || '', superset: re.superset || null, source: 'coach'};
-    const auto = map[this.key(re)];
+  // Gimnasio de la sesión, ejercicios y último peso de cada ejercicio en cada gimnasio
+  async ctx(gym) {
+    const exs = {};
+    (await DB.getAll('exercises')).forEach(e => exs[e.id] = e);
+    const seen = {};
+    const workouts = (await DB.getAll('workouts')).sort((a, b) => a.date.localeCompare(b.date));
+    workouts.forEach(w => (w.exercises || []).forEach(e => {
+      if (e.subFor) return;
+      const done = e.sets.filter(x => x.done && x.weight > 0);
+      if (done.length) (seen[e.exerciseId] = seen[e.exerciseId] || {})[gymOf(w)] = done[done.length - 1].weight;
+    }));
+    return {gym: gym || App.settings.data.gym || HOME_GYM, exs, seen, map: await this.all()};
+  },
+
+  // Pauta de la sesión: la del entrenador si es más reciente que la última calculada por la app.
+  // En máquina o polea cada gimnasio lleva su peso; la primera vez en un gimnasio, se calibra.
+  pick(re, routine, c) {
+    const rx = {sets: re.sets, repsMin: re.repsMin, repsMax: re.repsMax, weight: re.weight, weights: re.weights || null, cue: re.cue || null, note: re.note || '', superset: re.superset || null, source: 'coach', gk: ''};
+    const seen = c.seen[re.exerciseId] || {};
+    const elsewhere = Object.keys(seen).filter(g => g !== c.gym);
+    if (isMachine(c.exs[re.exerciseId]) && (c.gym !== HOME_GYM || (!(HOME_GYM in seen) && elsewhere.length))) {
+      rx.gk = c.gym === HOME_GYM ? '' : c.gym;
+      const own = c.map[this.key({...re, gk: rx.gk})];
+      rx.weights = null;
+      rx.source = 'gym';
+      if (own) {
+        rx.weight = own.weight;
+        rx.weights = own.weights || null;
+        rx.cue = own.cue;
+      } else if (c.gym in seen) {
+        rx.weight = seen[c.gym];
+        rx.cue = 'reps';
+      } else {
+        rx.weight = null;
+        rx.cue = 'calibrate';
+        if (elsewhere.length) rx.ref = `${fmtKg(seen[elsewhere[elsewhere.length - 1]])} kg en ${elsewhere[elsewhere.length - 1]}`;
+      }
+      return rx;
+    }
+    const auto = c.map[this.key(re)];
     if (auto && (!routine.rxAt || auto.at > routine.rxAt)) {
       rx.weight = auto.weight;
       rx.weights = auto.weights || null;
@@ -1762,11 +1834,13 @@ App.prog = {
   },
 
   // Pesos disponibles: los de la ficha; si no hay, 2,5 en barra o el salto mínimo visto en el historial
-  stepsFor(ex, workouts) {
-    if (ex && ex.steps && ex.steps.length) return {list: ex.steps.slice().sort((a, b) => a - b)};
+  stepsFor(ex, workouts, gk) {
+    const own = gk ? ((ex && ex.stepsGym) || {})[gk] : ex && ex.steps;
+    if (own && own.length) return {list: own.slice().sort((a, b) => a - b)};
     if (ex && BAR_IDS.includes(ex.id)) return {inc: 2.5};
     const seen = new Set();
     workouts.forEach(w => (w.exercises || []).forEach(e => {
+      if (isMachine(ex) && gymOf(w) !== (gk || HOME_GYM)) return;
       if (ex && e.exerciseId === ex.id) e.sets.forEach(x => { if (x.done && x.weight > 0) seen.add(x.weight); });
     }));
     const v = [...seen].sort((a, b) => a - b);
@@ -1860,7 +1934,7 @@ App.prog = {
       const key = this.key({exerciseId: ex.exerciseId, ...ex.rx});
       const stored = map[key];
       const prev = stored && stored.weight === ex.rx.weight ? stored : {};
-      const r = this.next(ex.rx, done, valid, this.stepsFor(exs[ex.exerciseId], workouts), prev);
+      const r = this.next(ex.rx, done, valid, this.stepsFor(exs[ex.exerciseId], workouts, ex.rx.gk), prev);
       map[key] = {...r, at: Date.now(), date: workout.date};
     }
     await DB.put('settings', {key: 'nextRx', value: map});
@@ -2019,12 +2093,12 @@ App.workout = {
     const lastPerf = await this.getLastPerformance();
     const usePrefill = (mode === 'kettlebell' || mode === 'calistenia');
 
-    const rxMap = await App.prog.all();
+    const c = await App.prog.ctx();
     const goals = {};
     (await DB.getAll('goals')).forEach(g => goals[g.id] = g);
     const history = await this.sortedHistory();
     const list = routine.exercises.map(re => {
-      const rx = App.prog.pick(re, routine, rxMap);
+      const rx = App.prog.pick(re, routine, c);
       const lp = lastPerf[re.exerciseId];
       const e = exMap[re.exerciseId] || {};
       return {
@@ -2040,7 +2114,7 @@ App.workout = {
         targetWeight: rx.weight,
         rx,
         goalTxt: this.goalText(goals[re.exerciseId]),
-        lastTxt: this.lastText(history, re.exerciseId),
+        lastTxt: this.lastText(history, re.exerciseId, isMachine(e) ? c.gym : null),
         comment: '',
         sets: Array.from({length: rx.sets}, (_, i) => ({
           weight: (usePrefill && lp) ? lp.weight : (rx.weights && rx.weights[i] != null ? rx.weights[i] : rx.weight),
@@ -2053,6 +2127,7 @@ App.workout = {
       routineId: routine.id,
       routineName: routine.name,
       mode,
+      gym: c.gym,
       date: todayStr(),
       exercises: this.groupSupersets(list)
     };
@@ -2102,10 +2177,11 @@ App.workout = {
     return `Objetivo ${t.months} ${t.months === 1 ? 'mes' : 'meses'}: ${fmtKg(t.weight)} kg`;
   },
 
-  // Series de la última sesión con ese ejercicio que no fue día malo
-  lastText(history, exerciseId) {
+  // Series de la última sesión con ese ejercicio que no fue día malo (en máquinas, del mismo gimnasio)
+  lastText(history, exerciseId, gym) {
     for (const w of history) {
       if (w.readiness && w.readiness.badDay) continue;
+      if (gym && gymOf(w) !== gym) continue;
       const e = (w.exercises || []).find(x => x.exerciseId === exerciseId);
       if (!e) continue;
       const done = e.sets.filter(x => x.done);
@@ -2164,6 +2240,7 @@ App.workout = {
       routineId: 'free_' + mode,
       routineName: name || names[mode] || 'Entreno libre',
       mode,
+      gym: App.settings.data.gym || HOME_GYM,
       date: todayStr(),
       exercises: []
     };
@@ -2201,20 +2278,21 @@ App.workout = {
 
   updateTimer() {
     const elapsed = Math.floor((Date.now() - this.startTime) / 1000);
-    const m = Math.floor(elapsed / 60);
-    const s = elapsed % 60;
-    if ($('workoutTimer')) $('workoutTimer').textContent = `${m}:${s.toString().padStart(2, '0')} transcurrido`;
+    const two = n => String(n).padStart(2, '0');
+    const hh = Math.floor(elapsed / 3600), mm = Math.floor(elapsed % 3600 / 60), ss = elapsed % 60;
+    if ($('workoutTimer')) $('workoutTimer').textContent = `${two(hh)}:${two(mm)}:${two(ss)} transcurrido`;
   },
 
   render() {
     if (!this.active) return;
+    if ($('workoutGym')) $('workoutGym').textContent = '📍 ' + gymOf(this.active);
     const codes = this.codes();
     const html = this.active.exercises.map((ex, ei) => {
       const rx = ex.rx || null;
       const setsHtml = ex.sets.map((set, si) => `
         <div class="set-row">
           <span class="set-num">${si + 1}</span>
-          <input type="number" inputmode="decimal" step="0.5" value="${set.weight}" placeholder="kg"
+          <input type="number" inputmode="decimal" step="0.5" value="${set.weight ?? ''}" placeholder="kg"
             class="${set.done ? 'done' : ''}" onchange="App.workout.updateSet(${ei},${si},'weight',this.value)">
           <div class="reps-wrap">
             <button class="reps-btn" onclick="App.workout.adjustReps(${ei},${si},-1)">-</button>
@@ -2230,7 +2308,7 @@ App.workout = {
       const isFirst = ei === 0;
       const isLast = ei === this.active.exercises.length - 1;
       const ladder = rx && rx.weights && new Set(rx.weights).size > 1;
-      const kg = ladder ? rx.weights.map(fmtKg).join(' / ') + ' kg' : (ex.targetWeight ? fmtKg(ex.targetWeight) + ' kg' : 'Peso corporal');
+      const kg = rx && rx.cue === 'calibrate' && ex.targetWeight == null ? 'Peso por calibrar' : ladder ? rx.weights.map(fmtKg).join(' / ') + ' kg' : (ex.targetWeight ? fmtKg(ex.targetWeight) + ' kg' : 'Peso corporal');
       const cue = rx && CUES[rx.cue] ? `<div class="cue cue-${rx.cue}">${CUES[rx.cue][0]} ${CUES[rx.cue][1]}</div>` : '';
 
       return `
@@ -2249,6 +2327,7 @@ App.workout = {
           <div class="ex-rx">${kg} · ${ex.targetSets} × ${ex.targetRepsMin}-${ex.targetRepsMax}${ex.unilateral ? ' por lado' : ''}</div>
           ${ex.goalTxt ? `<div class="ex-meta">${ex.goalTxt}</div>` : ''}
           ${ex.lastTxt ? `<div class="ex-meta">Última vez: ${ex.lastTxt}</div>` : ''}
+          ${rx && rx.ref ? `<div class="ex-meta">Referencia: ${rx.ref} (otra máquina, no comparable)</div>` : ''}
           ${rx && rx.note ? `<div class="ex-meta" style="color:var(--gold)">Nota: ${rx.note}</div>` : ''}
           <div class="set-header" style="margin-top:8px"><span>#</span><span>PESO (kg)</span><span>REPS</span><span></span><span></span></div>
           ${setsHtml}
@@ -2262,7 +2341,7 @@ App.workout = {
 
   updateSet(ei, si, field, value) {
     const set = this.active.exercises[ei].sets[si];
-    if (field === 'reps' && value === '') set.reps = null;
+    if (value === '') set[field] = null;
     else set[field] = parseFloat(value) || 0;
     this.autoSave();
   },
@@ -2284,6 +2363,7 @@ App.workout = {
   toggleSet(ei, si) {
     const ex = this.active.exercises[ei];
     const set = ex.sets[si];
+    if (!set.done && set.weight == null) { toast('Escribe el peso'); return; }
     if (!set.done && !(set.reps > 0)) { toast('Escribe las repeticiones'); return; }
     set.done = !set.done;
     this.autoSave();
@@ -2391,7 +2471,7 @@ App.workout = {
     this.active.exercises.push({
       exerciseId: e.id, name: e.name, category: e.category, isCompound: e.isCompound, unilateral: e.unilateral || false, desc: e.desc || '',
       targetSets: 3, targetRepsMin: 8, targetRepsMax: 12, targetWeight: 0,
-      lastTxt: this.lastText(await this.sortedHistory(), e.id),
+      lastTxt: this.lastText(await this.sortedHistory(), e.id, isMachine(e) ? this.active.gym : null),
       comment: '',
       sets: [{weight: 0, reps: null, done: false}, {weight: 0, reps: null, done: false}, {weight: 0, reps: null, done: false}]
     });
@@ -2463,6 +2543,61 @@ App.workout = {
     App.modal.forceClose();
     toast('Entreno guardado!');
     App.nav('screenHome');
+  },
+
+  async chooseGym(workoutId) {
+    const gyms = new Set([HOME_GYM, 'Málaga', App.settings.data.gym || HOME_GYM]);
+    (await DB.getAll('workouts')).forEach(w => { if (w.gym) gyms.add(w.gym); });
+    const arg = workoutId ? `,'${workoutId}'` : '';
+    App.modal.open(`<h2>Gimnasio</h2>
+      <div class="food-chips">${[...gyms].map(g => `<button class="food-chip" onclick="App.workout.setGym('${g.replace(/'/g, "\\'")}'${arg})">${g}</button>`).join('')}</div>
+      <div style="display:flex;gap:8px;margin-top:12px">
+        <input class="input" id="gymOther" placeholder="Otro" style="flex:2">
+        <button class="btn btn-secondary" style="flex:1" onclick="App.workout.setGym($('gymOther').value${arg})">Usar</button>
+      </div>`);
+  },
+
+  async setGym(g, workoutId) {
+    g = (g || '').trim();
+    if (!g) return;
+    g = g[0].toUpperCase() + g.slice(1);
+    App.modal.forceClose();
+    if (workoutId) {
+      const w = await DB.get('workouts', workoutId);
+      if (!w) return;
+      w.gym = g;
+      await DB.put('workouts', w);
+      toast(`Entreno guardado en ${g}`);
+      App.history.detail(workoutId);
+      return;
+    }
+    App.settings.data.gym = g;
+    await DB.put('settings', {key: 'prefs', value: App.settings.data});
+    if (this.active && gymOf(this.active) !== g) await this.repick(g);
+    toast(`Gimnasio: ${g}`);
+    App.home.render();
+  },
+
+  // Al cambiar de gimnasio a mitad de sesión, se recalcula la pauta de lo que aún no se ha empezado
+  async repick(gym) {
+    this.active.gym = gym;
+    const routine = this.active.mode === 'gym' ? await DB.get('routines', this.active.routineId) : null;
+    if (routine) {
+      const c = await App.prog.ctx(gym);
+      const history = await this.sortedHistory();
+      this.active.exercises.forEach(ex => {
+        if (ex.sets.some(s => s.done)) return;
+        const re = routine.exercises.find(x => x.exerciseId === ex.exerciseId);
+        if (!re) return;
+        const rx = App.prog.pick(re, routine, c);
+        ex.rx = rx;
+        ex.targetWeight = rx.weight;
+        ex.sets.forEach((s, i) => { s.weight = rx.weights && rx.weights[i] != null ? rx.weights[i] : rx.weight; });
+        ex.lastTxt = this.lastText(history, ex.exerciseId, isMachine(c.exs[ex.exerciseId]) ? gym : null);
+      });
+    }
+    this.autoSave();
+    this.render();
   },
 
   async updatePlan(routineId, workoutId) {
@@ -3687,6 +3822,7 @@ App.history = {
       App.modal.open(html);
       return;
     }
+    html += `<button class="btn-link" style="padding-left:0" onclick="App.workout.chooseGym('${w.id}')">📍 ${gymOf(w)}</button>`;
     if (w.duration) {
       const m = Math.floor(w.duration / 60);
       html += `<p class="text-sm mb-12" style="color:var(--text2)">Duración: ${m} min</p>`;
@@ -3747,6 +3883,7 @@ App.exercises = {
       <h2>Nuevo ejercicio</h2>
       <div class="input-group"><label>Nombre</label><input class="input" id="newExName"></div>
       <div class="input-group"><label>Grupo muscular</label><select class="select" id="newExCat">${cats}</select></div>
+      <div class="input-group"><label>Equipo</label><select class="select" id="newExEq">${Object.keys(EQUIPMENT).map(k => `<option value="${k}">${EQUIPMENT[k]}</option>`).join('')}</select></div>
       <div class="input-group"><label><input type="checkbox" id="newExCompound"> Ejercicio compuesto</label></div>
       <button class="btn btn-primary" onclick="App.exercises.saveNew()">Guardar</button>
     `);
@@ -3758,7 +3895,7 @@ App.exercises = {
     const isCompound = $('newExCompound').checked;
     if (!name) return toast('Escribe un nombre');
     const id = name.toLowerCase().replace(/[^a-z0-9]/g, '_').substring(0, 30) + '_' + uid();
-    await DB.put('exercises', {id, name, category, isCompound});
+    await DB.put('exercises', {id, name, category, isCompound, equipment: $('newExEq').value});
     toast(`${name} añadido`);
     this.showManager();
   },
@@ -3769,11 +3906,14 @@ App.exercises = {
     const cats = Object.keys(MUSCLE_GROUPS).filter(k => k !== 'Cardio').map(k =>
       `<option value="${k}" ${k === e.category ? 'selected' : ''}>${MUSCLE_GROUPS[k].name}</option>`
     ).join('');
+    const gym = App.settings.data.gym || HOME_GYM;
+    const steps = gym === HOME_GYM ? e.steps : (e.stepsGym || {})[gym];
     App.modal.open(`
       <h2>${e.name}</h2>
       <div class="input-group"><label>Nombre</label><input class="input" id="exEdName" value="${e.name.replace(/"/g, '&quot;')}"></div>
       <div class="input-group"><label>Grupo muscular</label><select class="select" id="exEdCat">${cats}</select></div>
-      <div class="input-group"><label>Pesos de la máquina (kg, separados por espacios)</label><input class="input" id="exEdSteps" placeholder="36 43 50 57" value="${(e.steps || []).map(fmtKg).join(' ')}"></div>
+      <div class="input-group"><label>Equipo</label><select class="select" id="exEdEq"><option value="">Sin indicar</option>${Object.keys(EQUIPMENT).map(k => `<option value="${k}" ${e.equipment === k ? 'selected' : ''}>${EQUIPMENT[k]}</option>`).join('')}</select></div>
+      <div class="input-group"><label>Pesos de la máquina en ${gym} (kg, separados por espacios)</label><input class="input" id="exEdSteps" placeholder="36 43 50 57" value="${(steps || []).map(fmtKg).join(' ')}"></div>
       <label class="text-sm" style="display:flex;align-items:center;gap:8px;margin-bottom:12px"><input type="checkbox" id="exEdUni" ${e.unilateral ? 'checked' : ''}> Unilateral (reps por lado)</label>
       <button class="btn btn-primary" onclick="App.exercises.saveEdit('${id}')">Guardar</button>
       <button class="btn btn-secondary" style="margin-top:8px" onclick="App.exercises.showManager()">Volver</button>
@@ -3786,9 +3926,17 @@ App.exercises = {
     e.name = $('exEdName').value.trim() || e.name;
     e.category = $('exEdCat').value;
     e.unilateral = $('exEdUni').checked;
+    if ($('exEdEq').value) e.equipment = $('exEdEq').value;
+    else delete e.equipment;
     const steps = $('exEdSteps').value.trim().split(/[\s;]+/).map(x => parseFloat(x.replace(',', '.'))).filter(x => !isNaN(x));
-    if (steps.length) e.steps = [...new Set(steps)].sort((a, b) => a - b);
-    else delete e.steps;
+    const list = steps.length ? [...new Set(steps)].sort((a, b) => a - b) : null;
+    const gym = App.settings.data.gym || HOME_GYM;
+    if (gym === HOME_GYM) {
+      if (list) e.steps = list; else delete e.steps;
+    } else {
+      e.stepsGym = e.stepsGym || {};
+      if (list) e.stepsGym[gym] = list; else delete e.stepsGym[gym];
+    }
     await DB.put('exercises', e);
     toast('Guardado');
     this.showManager();
@@ -3931,7 +4079,7 @@ App.claude = {
     detail.forEach(w => {
       const r = w.readiness;
       const rtag = r ? ` {energía ${r.energy || '?'}/5${r.sleep ? ', ' + r.sleep + 'h sueño' : ''}${r.badDay ? ', DÍA MALO' : ''}}` : '';
-      summary += `\n[${w.date}] ${modeTag(w.mode)}${w.routineName}${rtag}\n`;
+      summary += `\n[${w.date}] ${modeTag(w.mode)}${w.routineName}${w.mode === 'cardio' ? '' : ' · ' + gymOf(w)}${rtag}\n`;
       if (w.mode === 'cardio') {
         const c = w.cardio || {};
         summary += `  ${[c.distance ? c.distance + ' km' : '', c.duration ? c.duration + ' min' : '', c.maxRpm ? c.maxRpm + ' rpm máx' : ''].filter(Boolean).join(', ')}\n`;
@@ -4029,7 +4177,7 @@ App.claude = {
 
     summary += '\n--- EJERCICIOS DISPONIBLES (ids) ---\n';
     exercises.forEach(e => {
-      summary += `  ${e.id}: ${e.name} (${e.category})\n`;
+      summary += `  ${e.id}: ${e.name} (${e.category}${e.equipment ? ', ' + e.equipment : ''})\n`;
     });
 
     summary += '\n--- PARA APLICAR CAMBIOS ---\n';
@@ -4215,7 +4363,7 @@ App.claude = {
       s += 'Duración de las sesiones:\n';
       wkWorkouts.forEach(w => {
         const t = w.startedAt ? new Date(w.startedAt).toTimeString().slice(0, 5) + ' · ' : '';
-        s += `  ${w.date} ${w.routineName}: ${t}${Math.round((w.duration || 0) / 60)} min${w.duration > 75 * 60 ? ' (más de 75)' : ''}\n`;
+        s += `  ${w.date} ${w.routineName}: ${t}${Math.round((w.duration || 0) / 60)} min\n`;
       });
     }
 
@@ -4243,7 +4391,7 @@ App.claude = {
     const rxMap = await App.prog.all();
     if (wkWorkouts.length) s += 'Ejercicios (prescrito → hecho → lo que propone la app para la próxima vez):\n';
     wkWorkouts.forEach(w => {
-      s += `  [${w.date}] ${w.routineName}\n`;
+      s += `  [${w.date}] ${w.routineName} · ${gymOf(w)}\n`;
       (w.exercises || []).forEach(ex => {
         const done = ex.sets.filter(x => x.done);
         if (!done.length) return;
@@ -4312,6 +4460,9 @@ App.claude = {
             unilateral: e.unilateral !== undefined ? !!e.unilateral : (existing?.unilateral || false),
           };
           if (e.equip || existing?.equip) rec.equip = e.equip || existing.equip;
+          rec.equipment = EQUIPMENT[e.equipment] ? e.equipment : (existing?.equipment || guessEquipment(rec));
+          if (!rec.equipment) delete rec.equipment;
+          if (existing?.stepsGym) rec.stepsGym = existing.stepsGym;
           if (e.desc || existing?.desc) rec.desc = e.desc || existing.desc;
           if (Array.isArray(e.steps)) rec.steps = e.steps.map(Number).filter(x => !isNaN(x)).sort((a, b) => a - b);
           else if (existing?.steps) rec.steps = existing.steps;
@@ -4573,46 +4724,118 @@ App.repair = {
 };
 
 // ============================================================
+// COPIA DE SEGURIDAD
+// ============================================================
+const STORES = ['exercises', 'routines', 'workouts', 'goals', 'metrics', 'settings'];
+
+App.backup = {
+  // Todo lo que hay en la app: entrenos, dieta y medidas (metrics), plan y ajustes (settings)
+  async json() {
+    const data = {app: 'invincible-gym', exportDate: new Date().toISOString()};
+    for (const s of STORES) data[s] = await DB.getAll(s);
+    const plan = data.settings.find(x => x.key === 'trainingPlan');
+    const vt = data.settings.find(x => x.key === 'volumeTargets');
+    data.plan = plan ? plan.value : null;
+    data.volumeTargets = vt ? vt.value : null;
+    return JSON.stringify(data);
+  },
+
+  async last() { return (await DB.get('settings', 'lastBackup'))?.value || null; },
+
+  async mark(how) {
+    await DB.put('settings', {key: 'lastBackup', value: {at: Date.now(), how}});
+    this.renderSettings();
+    $('backupReminder').innerHTML = await this.reminder();
+  },
+
+  // En el móvil abre "Compartir" (Drive, correo...); si no se puede, lo descarga
+  async save() {
+    const file = new File([await this.json()], `invincible_gym_${todayStr()}.txt`, {type: 'text/plain'});
+    if (navigator.canShare && navigator.canShare({files: [file]})) {
+      try {
+        await navigator.share({files: [file], title: 'Copia Invincible Gym'});
+      } catch (e) {
+        if (e.name === 'AbortError') return;
+        await App.data.exportJSON();
+        return;
+      }
+      await this.mark('share');
+      toast('Copia guardada');
+      return;
+    }
+    await App.data.exportJSON();
+  },
+
+  async renderSettings() {
+    if (!$('backupInfo')) return;
+    const b = await this.last();
+    $('backupInfo').textContent = b ? `Última copia: ${new Date(b.at).toLocaleDateString('es-ES')}` : 'Aún no has hecho ninguna copia.';
+  },
+
+  async reminder() {
+    const b = await this.last();
+    const days = b ? Math.floor((Date.now() - b.at) / 864e5) : null;
+    if (days !== null && days < 7) return '';
+    return `<div class="card" style="border-color:var(--gold)">
+      <div class="flex-between" style="gap:8px">
+        <span class="text-sm">${days === null ? 'No tienes copia de seguridad' : `Última copia hace ${days} días`}</span>
+        <button class="btn btn-sm btn-primary" style="width:auto" onclick="App.backup.save()">Hacer copia</button>
+      </div>
+    </div>`;
+  },
+};
+
+// ============================================================
 // DATA MANAGEMENT
 // ============================================================
 App.data = {
   async exportJSON() {
-    const planData = await DB.get('settings', 'trainingPlan');
-    const vtData = await DB.get('settings', 'volumeTargets');
-    const data = {
-      exercises: await DB.getAll('exercises'),
-      routines: await DB.getAll('routines'),
-      workouts: await DB.getAll('workouts'),
-      goals: await DB.getAll('goals'),
-      metrics: await DB.getAll('metrics'),
-      plan: planData ? planData.value : null,
-      volumeTargets: vtData ? vtData.value : null,
-      exportDate: new Date().toISOString()
-    };
-    const blob = new Blob([JSON.stringify(data, null, 2)], {type: 'application/json'});
+    const blob = new Blob([await App.backup.json()], {type: 'application/json'});
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
     a.download = `invincible_gym_${todayStr()}.json`;
     a.click();
     URL.revokeObjectURL(url);
-    toast('Datos exportados');
+    await App.backup.mark('download');
+    toast('Copia descargada');
   },
 
   showRestore() {
     App.modal.open(`
-      <h2>Restaurar backup</h2>
-      <p class="text-sm mb-12" style="color:var(--text2)">Selecciona un archivo JSON exportado desde esta app. Se añadirán los entrenos que falten (no se borra nada de lo que ya tienes).</p>
-      <input type="file" accept=".json,application/json" id="restoreFileInput" class="input" onchange="App.data.processRestore(this.files[0])">
+      <h2>Restaurar una copia</h2>
+      <label class="text-sm" style="display:flex;gap:8px;margin-bottom:8px"><input type="radio" name="restoreMode" value="add" checked> Añadir lo que falte (no borra nada)</label>
+      <label class="text-sm" style="display:flex;gap:8px;margin-bottom:12px"><input type="radio" name="restoreMode" value="replace"> Sustituir todo por la copia</label>
+      <input type="file" accept=".json,.txt,application/json,text/plain" id="restoreFileInput" class="input" onchange="App.data.processRestore(this.files[0], document.querySelector('input[name=restoreMode]:checked').value)">
     `);
   },
 
-  async processRestore(file) {
+  // La app vuelve a quedar exactamente como estaba en la copia
+  async replaceAll(data) {
+    const when = data.exportDate ? new Date(data.exportDate).toLocaleDateString('es-ES') : '?';
+    if (!confirm(`Se borrará lo que hay ahora en la app y se pondrá la copia del ${when}. ¿Seguir?`)) return;
+    for (const s of STORES) {
+      await DB.clear(s);
+      if (data[s] && data[s].length) await DB.putAll(s, data[s]);
+    }
+    await runMigrations();
+    await App.settings.load();
+    App.modal.forceClose();
+    toast(`Copia del ${when} restaurada`);
+    App.home.render();
+  },
+
+  async processRestore(file, mode) {
     if (!file) return;
     try {
       const data = JSON.parse(await file.text());
       if (!data.workouts && !data.exercises && !data.routines) {
         toast('Ese archivo no parece un backup válido');
+        return;
+      }
+      if (mode === 'replace') {
+        if (!data.settings) { toast('Copia antigua: solo se puede añadir lo que falte'); return; }
+        await this.replaceAll(data);
         return;
       }
       let added = 0;
@@ -4639,6 +4862,9 @@ App.data = {
         const have = new Set((await DB.getAll('metrics')).map(m => m.id));
         const miss = data.metrics.filter(m => !have.has(m.id));
         if (miss.length) await DB.putAll('metrics', miss);
+      }
+      if (data.settings) {
+        for (const s of data.settings) if (!(await DB.get('settings', s.key))) await DB.put('settings', s);
       }
       if (data.plan) await DB.put('settings', {key:'trainingPlan', value: data.plan});
       if (data.volumeTargets) {
@@ -4874,6 +5100,14 @@ async function runMigrations() {
       if (r && !r.archived) { r.archived = true; await DB.put('routines', r); }
     }
     await DB.put('settings', {key:'schemaVersion', value:7});
+  }
+  if (ver < 8) {
+    for (const e of await DB.getAll('exercises')) {
+      if (e.equipment) continue;
+      const eq = guessEquipment(e);
+      if (eq) { e.equipment = eq; await DB.put('exercises', e); }
+    }
+    await DB.put('settings', {key:'schemaVersion', value:8});
   }
 }
 
