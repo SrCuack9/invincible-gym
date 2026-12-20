@@ -136,6 +136,11 @@ body{display:flex;flex-direction:column}
 .rest-timer button{background:var(--bg4);border:none;color:var(--text);width:32px;height:32px;border-radius:8px;font-size:16px;cursor:pointer}
 
 .stat-grid{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:16px}
+.h-grid{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:12px}
+.h-tile{background:var(--bg2);border:1px solid var(--bg3);border-radius:var(--radius);padding:12px}
+.h-tile-top{display:flex;justify-content:space-between;gap:4px;font-size:11px;color:var(--text2)}
+.h-delta{color:var(--text3);white-space:nowrap}
+.h-tile-val{font-size:22px;font-weight:900;margin-top:6px}
 .stat-box{background:var(--bg3);border-radius:var(--radius-sm);padding:12px;text-align:center}
 .stat-box .stat-value{font-size:24px;font-weight:900;color:var(--gold)}
 .stat-box .stat-label{font-size:11px;color:var(--text2);margin-top:4px}
@@ -314,6 +319,7 @@ body{display:flex;flex-direction:column}
     <h2 style="font-size:16px;font-weight:700;margin-bottom:12px">Progreso</h2>
     <div class="tabs" id="dashTabs"></div>
     <div id="pane_progreso"></div>
+    <div id="pane_salud"></div>
     <div id="pane_fuerza">
       <div class="card">
         <div class="card-title">1RM estimado</div>
@@ -428,7 +434,7 @@ body{display:flex;flex-direction:column}
       </div>
     </div>
 
-    <p class="text-sm text-center mt-12" style="color:var(--text3)">INVINCIBLE GYM v6.0.1<br>"It's not about how hard you hit. It's about how hard you can get hit and keep moving forward." — Rocky Balboa</p>
+    <p class="text-sm text-center mt-12" style="color:var(--text3)">INVINCIBLE GYM v6.1.0<br>"It's not about how hard you hit. It's about how hard you can get hit and keep moving forward." — Rocky Balboa</p>
   </div>
 </div>
 
@@ -2399,6 +2405,7 @@ App.workout = {
     if (!set.done && set.weight == null) { toast('Escribe el peso'); return; }
     if (!set.done && !(set.reps > 0)) { toast('Escribe las repeticiones'); return; }
     set.done = !set.done;
+    if (set.done) set.at = Date.now(); else delete set.at;
     this.autoSave();
     this.render();
     if (!set.done) return;
@@ -4001,10 +4008,11 @@ App.dashboard = {
   setTab(t) { this.tab = t; this.render(); },
 
   async render() {
-    const tabs = [['progreso', 'Recomposición'], ['fuerza', 'Fuerza'], ['medidas', 'Medidas'], ['records', 'Récords'], ['molestias', 'Molestias'], ['volumen', 'Volumen']];
+    const tabs = [['progreso', 'Recomposición'], ['salud', 'Salud'], ['fuerza', 'Fuerza'], ['medidas', 'Medidas'], ['records', 'Récords'], ['molestias', 'Molestias'], ['volumen', 'Volumen']];
     $('dashTabs').innerHTML = tabs.map(([k, l]) => `<button class="tab ${this.tab === k ? 'active' : ''}" onclick="App.dashboard.setTab('${k}')">${l}</button>`).join('');
     tabs.forEach(([k]) => { $('pane_' + k).style.display = k === this.tab ? '' : 'none'; });
     if (this.tab === 'progreso') return App.recomp.render();
+    if (this.tab === 'salud') return App.health.render();
     if (this.tab === 'medidas') return App.body.render();
     if (this.tab === 'records') return App.strength.renderRecords();
     if (this.tab === 'molestias') return App.pains.render();
@@ -4335,8 +4343,10 @@ App.history = {
       const m = Math.floor(w.duration / 60);
       html += `<p class="text-sm mb-12" style="color:var(--text2)">Duración: ${m} min</p>`;
     }
+    if (w.hr) html += `<p class="text-sm mb-12" style="color:#e74c3c">♥ media ${w.hr.avg} · máx ${w.hr.max}</p>`;
     w.exercises.forEach(ex => {
-      html += `<div class="exercise-block"><div class="ex-name mb-8">${ex.name}</div>`;
+      const exHr = w.hr && w.hr.ex && w.hr.ex[ex.exerciseId];
+      html += `<div class="exercise-block"><div class="ex-name mb-8">${ex.name}${exHr ? ` <span class="text-sm" style="color:#e74c3c;font-weight:400">♥ ${exHr.avg}/${exHr.max}</span>` : ''}</div>`;
       ex.sets.forEach((s, i) => {
         if (s.done) html += `<div class="text-sm" style="color:var(--text2)">Serie ${i+1}: ${s.weight}kg × ${s.reps} reps</div>`;
       });
@@ -4559,6 +4569,7 @@ App.claude = {
     const periods = {week: {days: 16, label: 'ÚLTIMAS 2 SEMANAS'}, month: {days: 40, label: 'ÚLTIMO MES'}, quarter: {days: 100, label: 'ÚLTIMO TRIMESTRE'}};
     const P = periods[period] || periods.month;
     const workouts = await DB.getAll('workouts');
+    await App.health.load();
     const routines = await DB.getAll('routines');
     const exercises = await DB.getAll('exercises');
     const goals = await DB.getAll('goals');
@@ -4587,7 +4598,7 @@ App.claude = {
     detail.forEach(w => {
       const r = w.readiness;
       const rtag = r ? ` {energía ${r.energy || '?'}/5${r.sleep ? ', ' + r.sleep + 'h sueño' : ''}${r.badDay ? ', DÍA MALO' : ''}}` : '';
-      summary += `\n[${w.date}] ${modeTag(w.mode)}${w.routineName}${w.mode === 'cardio' ? '' : ' · ' + gymOf(w)}${rtag}\n`;
+      summary += `\n[${w.date}] ${modeTag(w.mode)}${w.routineName}${w.mode === 'cardio' ? '' : ' · ' + gymOf(w)}${rtag}${App.health.hrTag(w)}\n`;
       if (w.mode === 'cardio') {
         const c = w.cardio || {};
         summary += `  ${[c.distance ? c.distance + ' km' : '', c.duration ? c.duration + ' min' : '', c.maxRpm ? c.maxRpm + ' rpm máx' : ''].filter(Boolean).join(', ')}\n`;
@@ -4597,7 +4608,7 @@ App.claude = {
       w.exercises.forEach(ex => {
         const doneSets = ex.sets.filter(s => s.done);
         if (doneSets.length > 0) {
-          summary += `  ${ex.name}: ${doneSets.map(s => `${s.weight}kg×${s.reps}`).join(', ')}\n`;
+          summary += `  ${ex.name}: ${doneSets.map(s => `${s.weight}kg×${s.reps}`).join(', ')}${App.health.exTag(w, ex)}\n`;
           summary += this.subLine(ex);
           if (ex.comment) summary += `    Nota: ${ex.comment}\n`;
         }
@@ -4638,6 +4649,7 @@ App.claude = {
     // Dieta y composición (resumen semanal para juzgar el ritmo de superávit)
     summary += await App.diet.summaryBlock();
     summary += await App.recomp.exportBlock(cutStr);
+    summary += await App.health.exportBlock(cutStr);
 
     summary += '\n--- RUTINAS Y PLANTILLAS ---\n';
     routines.filter(r => !r.archived).forEach(r => {
@@ -4709,6 +4721,7 @@ App.claude = {
   // Volcado COMPLETO para el primer mensaje al entrenador: glosario + TODO el historial + evolución
   async _buildFullExport() {
     const workouts = await DB.getAll('workouts');
+    await App.health.load();
     const routines = await DB.getAll('routines');
     const exercises = await DB.getAll('exercises');
     const goals = await DB.getAll('goals');
@@ -4742,7 +4755,7 @@ App.claude = {
     // 2) Historial COMPLETO cronológico (todas las sesiones)
     s += '\n===== HISTORIAL COMPLETO (todas las sesiones) =====\n';
     sorted.forEach(w => {
-      s += `\n[${w.date}] ${modeTag(w.mode)}${w.routineName}${w.mode === 'cardio' ? '' : ' · ' + gymOf(w)}\n`;
+      s += `\n[${w.date}] ${modeTag(w.mode)}${w.routineName}${w.mode === 'cardio' ? '' : ' · ' + gymOf(w)}${App.health.hrTag(w)}\n`;
       if (w.mode === 'cardio') {
         const c = w.cardio || {};
         s += `  ${[c.distance ? c.distance + ' km' : '', c.duration ? c.duration + ' min' : '', c.maxRpm ? c.maxRpm + ' rpm' : ''].filter(Boolean).join(', ')}\n`;
@@ -4752,7 +4765,7 @@ App.claude = {
       (w.exercises || []).forEach(ex => {
         const done = ex.sets.filter(x => x.done);
         if (done.length) {
-          s += `  ${ex.name}: ${done.map(x => `${x.weight}kg×${x.reps}`).join(', ')}\n`;
+          s += `  ${ex.name}: ${done.map(x => `${x.weight}kg×${x.reps}`).join(', ')}${App.health.exTag(w, ex)}\n`;
           s += this.subLine(ex);
           if (ex.comment) s += `    Nota: ${ex.comment}\n`;
         }
@@ -4797,6 +4810,7 @@ App.claude = {
     // Dieta y composición (agregados por semana + notas de contexto)
     s += await App.diet.fullBlock();
     s += await App.recomp.exportBlock(addDays(todayStr(), -100));
+    s += await App.health.exportBlock(addDays(todayStr(), -100));
 
     s += '\n===== IDs PARA EL JSON =====\n';
     s += `Plantillas activas: ${routines.filter(r => !r.archived).map(r => r.id).join(', ')} · archivadas: ${routines.filter(r => r.archived).map(r => r.id).join(', ') || 'ninguna'}\n`;
@@ -5365,6 +5379,330 @@ App.scale = {
 };
 
 // ============================================================
+// SALUD: sueño, pasos, calorías y pulso desde Health Connect
+// ============================================================
+// Se guarda un resumen por día en metrics (sleep_<fecha>, steps_<fecha>...) y el pulso de cada entreno en workout.hr
+const HEALTH_READ = ['steps', 'calories', 'totalCalories', 'sleep', 'heartRate', 'restingHeartRate', 'heartRateVariability', 'oxygenSaturation'];
+const HEALTH_INFO = {
+  sleep: {name: 'Sueño', icon: '😴', color: '#9b59b6'},
+  steps: {name: 'Pasos', icon: '👣', color: '#3b82f6'},
+  kcal_active: {name: 'Kcal actividad', icon: '🔥', color: '#e67e22'},
+  kcal_total: {name: 'Kcal gastadas', icon: '⚡', color: '#f5a623'},
+  resthr: {name: 'Pulso en reposo', icon: '❤️', color: '#e74c3c'},
+  hrv: {name: 'HRV', icon: '〰️', color: '#1abc9c'},
+  spo2: {name: 'Oxígeno', icon: '🫁', color: '#5dade2'},
+};
+
+function midDay(s) { return ymd(new Date((Date.parse(s.startDate) + Date.parse(s.endDate)) / 2)); }
+function hm(min) { return Math.floor(min / 60) + 'h' + String(Math.round(min % 60)).padStart(2, '0'); }
+
+// Barras por día, apiladas si hay varias partes; opts.line dibuja encima una línea
+function barChart(bars, opts) {
+  const W = 320, H = opts.h || 120, L = 36, R = 8, T = 8, B = 18;
+  const t = d => new Date(d + 'T12:00:00').getTime();
+  const x0 = t(opts.from), n = Math.round((t(opts.to) - x0) / 864e5) + 1, bw = (W - L - R) / n;
+  const tot = b => b.parts.reduce((a, p) => a + p.v, 0);
+  const hi = Math.max(1, ...bars.map(tot), ...(opts.line || []).map(p => p.v)) * 1.1;
+  const X = d => L + (t(d) - x0) / 864e5 * bw;
+  const Y = v => T + (1 - v / hi) * (H - T - B);
+  let svg = '';
+  [0, hi / 2.2, hi / 1.1].forEach(v => {
+    svg += `<line x1="${L}" x2="${W - R}" y1="${Y(v)}" y2="${Y(v)}" style="stroke:var(--bg4)"/><text x="${L - 4}" y="${Y(v) + 3}" text-anchor="end" font-size="9" style="fill:var(--text3)">${opts.fmt(v)}</text>`;
+  });
+  bars.forEach(b => {
+    let y = 0;
+    b.parts.forEach(p => {
+      svg += `<rect x="${X(b.date) + bw * 0.15}" y="${Y(y + p.v)}" width="${Math.max(1, bw * 0.7)}" height="${Math.max(0, Y(y) - Y(y + p.v))}" rx="${Math.min(2, bw * 0.2)}" fill="${p.color}"/>`;
+      y += p.v;
+    });
+  });
+  if (opts.line && opts.line.length > 1) svg += `<polyline points="${opts.line.map(p => `${X(p.date) + bw / 2},${Y(p.v)}`).join(' ')}" fill="none" stroke="${opts.lineColor || 'var(--gold)'}" stroke-width="2"/>`;
+  const lab = d => { const x = new Date(t(d)); return `${x.getDate()}/${x.getMonth() + 1}`; };
+  svg += `<text x="${L}" y="${H - 4}" font-size="9" style="fill:var(--text3)">${lab(opts.from)}</text><text x="${W - R}" y="${H - 4}" text-anchor="end" font-size="9" style="fill:var(--text3)">${lab(opts.to)}</text>`;
+  return `<svg viewBox="0 0 ${W} ${H}" width="100%" style="display:block;max-width:520px">${svg}</svg>`;
+}
+
+App.health = {
+  range: 28,
+  days: {},
+
+  async sync(ask) {
+    if (this.busy) return;
+    this.busy = true;
+    try {
+      const H = Capacitor.Plugins.Health;
+      let st = await H.checkAuthorization({read: HEALTH_READ, write: []});
+      if (st.readDenied.length && ask) st = await H.requestAuthorization({read: HEALTH_READ, write: [], requestHistoryAccess: true});
+      const ok = st.readAuthorized;
+      const last = (await DB.get('settings', 'healthSync'))?.value;
+      // Los relojes mandan los datos con retraso: se repasan siempre los últimos 7 días
+      const from = last ? addDays(last.slice(0, 10), -7) : '2024-01-01';
+      const start = new Date(from + 'T00:00:00').toISOString(), end = new Date().toISOString();
+      const put = (type, date, value, extra) => DB.put('metrics', {id: `${type}_${date}`, type, date, value, ...extra});
+
+      // Pasos y calorías: Health Connect suma por día y quita lo repetido entre apps (móvil y reloj)
+      for (const [hc, type] of [['steps', 'steps'], ['calories', 'kcal_active'], ['totalCalories', 'kcal_total']]) {
+        if (!ok.includes(hc)) continue;
+        const r = await H.queryAggregated({dataType: hc, startDate: start, endDate: end, bucket: 'day', aggregation: 'sum'});
+        for (const s of r.samples) if (s.value > 0) await put(type, midDay(s), Math.round(s.value));
+      }
+
+      if (ok.includes('sleep')) {
+        const r = await H.readSamples({dataType: 'sleep', startDate: new Date(Date.parse(start) - 864e5).toISOString(), endDate: end, limit: 5000, ascending: true});
+        for (const [date, n] of Object.entries(this.nights(r.samples))) if (date >= from) await put('sleep', date, n.value, n);
+      }
+
+      // Pulso en reposo, HRV y oxígeno: media del día (el oxígeno también el mínimo)
+      for (const [hc, type] of [['restingHeartRate', 'resthr'], ['heartRateVariability', 'hrv'], ['oxygenSaturation', 'spo2']]) {
+        if (!ok.includes(hc)) continue;
+        const r = await H.readSamples({dataType: hc, startDate: start, endDate: end, limit: 20000, ascending: true});
+        const by = {};
+        r.samples.forEach(s => { const d = ymd(new Date(s.startDate)); (by[d] = by[d] || []).push(s.value); });
+        for (const [d, v] of Object.entries(by)) {
+          await put(type, d, Math.round(v.reduce((a, x) => a + x, 0) / v.length * 10) / 10, type === 'spo2' ? {min: Math.min(...v)} : {});
+        }
+      }
+
+      if (ok.includes('heartRate')) {
+        // Solo se mira el pulso de los entrenos de días que tienen pulso
+        const r0 = await H.queryAggregated({dataType: 'heartRate', startDate: start, endDate: end, bucket: 'day', aggregation: 'max'});
+        const withHr = new Set(r0.samples.filter(s => s.value > 0).map(midDay));
+        const ws = (await DB.getAll('workouts')).filter(w => w.startedAt && w.duration > 60 && !w.hr && withHr.has(ymd(new Date(w.startedAt))));
+        for (const w of ws) {
+          const t0 = Date.parse(w.startedAt), t1 = t0 + w.duration * 1000 + 120000;
+          const r = await H.readSamples({dataType: 'heartRate', startDate: new Date(t0).toISOString(), endDate: new Date(t1).toISOString(), limit: 10000, ascending: true});
+          const hr = this.hrOf(w, r.samples);
+          if (hr) { w.hr = hr; await DB.put('workouts', w); }
+        }
+      }
+
+      await DB.put('settings', {key: 'healthSync', value: new Date().toISOString()});
+      if ($('screenDashboard').classList.contains('active') && App.dashboard.tab === 'salud') this.render();
+      if (ask) toast('Datos de salud al día');
+    } catch (e) {
+      console.error(e);
+      if (ask) toast('Error al leer Health Connect');
+    }
+    this.busy = false;
+  },
+
+  // Siesta: lo que empieza entre las 9:00 y las 20:00. Lo demás es la noche del día en que te despiertas
+  // (una cabezada a las 21:30 cuenta para la noche siguiente). Si dos apps apuntan la misma noche, se queda la que registra más sueño.
+  nights(sessions) {
+    const by = {};
+    sessions.forEach(s => {
+      const st = new Date(s.startDate), en = new Date(s.endDate);
+      const isNap = st.getHours() >= 9 && st.getHours() < 20;
+      const date = isNap ? ymd(st) : ymd(new Date(+en + 6 * 3600000));
+      const p = {asleep: 0, deep: 0, rem: 0, light: 0, awake: 0};
+      if (s.stages && s.stages.length) {
+        s.stages.forEach(g => {
+          if (['deep', 'rem', 'light', 'awake'].includes(g.stage)) p[g.stage] += g.durationMinutes;
+          if (g.stage !== 'awake') p.asleep += g.durationMinutes;
+        });
+      } else {
+        p.asleep = s.value;
+      }
+      const src = s.sourceId || s.sourceName || '?';
+      const n = ((by[date] = by[date] || {})[src] = by[date][src] || {value: 0, deep: 0, rem: 0, light: 0, awake: 0, nap: 0, src});
+      if (isNap) { n.nap += p.asleep; return; }
+      n.value += p.asleep; n.deep += p.deep; n.rem += p.rem; n.light += p.light; n.awake += p.awake;
+      const hhmm = d => d.toTimeString().slice(0, 5);
+      if (!n.bedAt || st < n.bedAt) { n.bedAt = st; n.bed = hhmm(st); }
+      if (!n.wakeAt || en > n.wakeAt) { n.wakeAt = en; n.wake = hhmm(en); }
+    });
+    const out = {};
+    Object.entries(by).forEach(([date, srcs]) => {
+      const all = Object.values(srcs);
+      const best = all.sort((a, b) => b.value - a.value)[0];
+      best.nap = Math.max(...all.map(x => x.nap));
+      if (!best.value) best.value = null;
+      if (best.value || best.nap) { delete best.bedAt; delete best.wakeAt; out[date] = best; }
+    });
+    return out;
+  },
+
+  // Pulso del entreno entero y de cada ejercicio (desde 2 min antes de su primera serie hasta 1 min después de la última)
+  hrOf(w, samples) {
+    const pts = samples.map(s => ({t: Date.parse(s.startDate), v: s.value}));
+    if (pts.length < 10) return null;
+    const stat = arr => ({avg: Math.round(arr.reduce((a, p) => a + p.v, 0) / arr.length), max: Math.round(Math.max(...arr.map(p => p.v)))});
+    const hr = {...stat(pts), ex: {}};
+    (w.exercises || []).forEach(e => {
+      const ats = (e.sets || []).filter(s => s.done && s.at).map(s => s.at);
+      if (!ats.length) return;
+      const inside = pts.filter(p => p.t >= Math.min(...ats) - 120000 && p.t <= Math.max(...ats) + 60000);
+      if (inside.length >= 3) hr.ex[e.exerciseId] = stat(inside);
+    });
+    return hr;
+  },
+
+  async load() {
+    this.days = {};
+    (await DB.getAll('metrics')).filter(m => HEALTH_INFO[m.type]).forEach(m => { (this.days[m.type] = this.days[m.type] || {})[m.date] = m; });
+  },
+
+  points(type, from, to, key = 'value') {
+    return Object.values(this.days[type] || {}).filter(m => m.date >= from && m.date <= to && m[key] != null)
+      .sort((a, b) => a.date.localeCompare(b.date)).map(m => ({date: m.date, v: m[key]}));
+  },
+
+  fmt(type, v) {
+    if (v == null) return '—';
+    if (type === 'sleep') return hm(v);
+    if (type === 'resthr') return Math.round(v) + ' lpm';
+    if (type === 'hrv') return Math.round(v) + ' ms';
+    if (type === 'spo2') return Math.round(v) + '%';
+    return Math.round(v).toLocaleString('es-ES');
+  },
+
+  // Para los exports: etiqueta del entreno y de cada ejercicio
+  hrTag(w) {
+    const p = [];
+    if (w.hr) p.push(`pulso medio ${w.hr.avg}, máx ${w.hr.max}`);
+    const sl = this.days.sleep && this.days.sleep[w.date];
+    if (sl && sl.value) p.push(`sueño la noche antes ${hm(sl.value)}`);
+    return p.length ? ` {${p.join(', ')}}` : '';
+  },
+  exTag(w, ex) {
+    const h = w.hr && w.hr.ex && w.hr.ex[ex.exerciseId];
+    return h ? ` · pulso ${h.avg}/${h.max}` : '';
+  },
+
+  async exportBlock(from) {
+    await this.load();
+    if (!Object.keys(this.days).length) return '';
+    const today = todayStr();
+    const bands = await App.diet.macroBands();
+    const food = {}, weight = {};
+    for (let d = from; d <= today; d = addDays(d, 1)) {
+      const day = await App.diet.getDayProtein(d);
+      if (day.items.length && !App.diet.incomplete(day.kcal, bands)) food[d] = day.kcal;
+    }
+    (await App.diet.getAll('weight')).forEach(w => { weight[w.date] = w.value; });
+    const mean = (obj, a, b) => { const v = Object.entries(obj).filter(([d, x]) => d >= a && d <= b && x != null).map(([, x]) => x); return v.length ? v.reduce((x, y) => x + y, 0) / v.length : null; };
+    const vals = type => Object.fromEntries(Object.values(this.days[type] || {}).map(m => [m.date, m.value]));
+    const cols = ['sleep', 'steps', 'kcal_active', 'kcal_total', 'resthr', 'hrv', 'spo2'];
+    let s = '\n--- SALUD (Health Connect: reloj y móvil) ---\n';
+    s += 'Medias por semana (desde el lunes): sueño/noche · pasos/día · kcal actividad/día · kcal gastadas totales/día · pulso en reposo · HRV · oxígeno · kcal comidas/día (días completos) · peso medio · siestas\n';
+    for (let wk = weekStartOf(from); wk <= today; wk = addDays(wk, 7)) {
+      const e = addDays(wk, 6);
+      const parts = cols.map(c => this.fmt(c, mean(vals(c), wk, e)));
+      const f = mean(food, wk, e), kg = mean(weight, wk, e);
+      parts.push(f != null ? Math.round(f) + ' kcal' : '—', kg != null ? kg.toFixed(1).replace('.', ',') + ' kg' : '—');
+      const naps = Object.values(this.days.sleep || {}).filter(n => n.nap && n.date >= wk && n.date <= e).length;
+      parts.push(naps ? naps + (naps === 1 ? ' siesta' : ' siestas') : '—');
+      if (parts.some(p => p !== '—')) s += `  ${wk}: ${parts.join(' · ')}\n`;
+    }
+    const d0 = from > addDays(today, -27) ? from : addDays(today, -27);
+    let nights = '', days = '';
+    for (let d = d0; d <= today; d = addDays(d, 1)) {
+      const n = this.days.sleep && this.days.sleep[d];
+      if (n) nights += `  ${d}: ${n.value ? hm(n.value) : 'sin noche registrada'}${n.deep || n.rem ? ` (profundo ${hm(n.deep)}, REM ${hm(n.rem)}, ligero ${hm(n.light)}, despierto ${hm(n.awake)})` : ''}${n.bed ? ` ${n.bed}→${n.wake}` : ''}${n.nap ? ` · siesta ${hm(n.nap)}` : ''}\n`;
+      const row = ['steps', 'kcal_active', 'kcal_total'].map(c => this.fmt(c, this.days[c] && this.days[c][d] ? this.days[c][d].value : null));
+      row.push(food[d] != null ? food[d] + ' kcal' : '—');
+      if (row.some(p => p !== '—')) days += `  ${d}: ${row.join(' · ')}\n`;
+    }
+    if (nights) s += 'Noches (fecha en que te despiertas; fases si el reloj las da):\n' + nights;
+    if (days) s += 'Días (pasos · kcal actividad · kcal gastadas totales · kcal comidas):\n' + days;
+    return s;
+  },
+
+  setRange(r) { this.range = r; this.render(); },
+
+  tile(type, cur, prev) {
+    const info = HEALTH_INFO[type], now = cur.length ? cur.reduce((a, p) => a + p.v, 0) / cur.length : null;
+    const before = prev.length ? prev.reduce((a, p) => a + p.v, 0) / prev.length : null;
+    let delta = '';
+    if (now != null && before != null) {
+      const d = now - before;
+      delta = `${d >= 0 ? '▲' : '▼'} ${type === 'sleep' ? hm(Math.abs(d)) : this.fmt(type, Math.abs(d))}`;
+    }
+    let spark = '';
+    if (cur.length > 1) {
+      const lo = Math.min(...cur.map(p => p.v)), hi = Math.max(...cur.map(p => p.v)) || 1;
+      spark = `<svg viewBox="0 0 100 24" width="100%" height="24" preserveAspectRatio="none" style="display:block;margin-top:6px"><polyline points="${cur.map((p, i) => `${i / (cur.length - 1) * 100},${22 - (hi === lo ? 10 : (p.v - lo) / (hi - lo) * 20)}`).join(' ')}" fill="none" stroke="${info.color}" stroke-width="2" vector-effect="non-scaling-stroke"/></svg>`;
+    }
+    return `<div class="h-tile" style="border-top:3px solid ${info.color}">
+      <div class="h-tile-top"><span>${info.icon} ${info.name}</span><span class="h-delta">${delta}</span></div>
+      <div class="h-tile-val">${this.fmt(type, now)}</div>${spark}</div>`;
+  },
+
+  async render() {
+    await this.load();
+    const today = todayStr(), from = addDays(today, -(this.range - 1)), prevFrom = addDays(from, -this.range), prevTo = addDays(from, -1);
+    const has = Object.keys(this.days).length;
+    let html = `<div class="card"><div class="flex-between" style="gap:8px">
+      <div class="tabs-sm" style="margin:0">${[7, 28, 90].map(r => `<button class="tab ${this.range === r ? 'active' : ''}" onclick="App.health.setRange(${r})">${r} días</button>`).join('')}</div>
+      ${NATIVE ? `<button class="btn btn-sm btn-secondary" style="width:auto" onclick="App.health.sync(true)">↻</button>` : ''}</div></div>`;
+    if (!has) {
+      html += `<div class="card text-center"><div style="font-size:34px">⌚</div><p class="text-sm mt-8" style="color:var(--text2)">${NATIVE ? 'Aún no hay datos de salud' : 'Los datos de salud llegan desde la app Android'}</p>
+        ${NATIVE ? `<button class="btn btn-primary mt-12" onclick="App.health.sync(true)">Conectar con Health Connect</button>` : ''}</div>`;
+      $('pane_salud').innerHTML = html;
+      return;
+    }
+
+    const tiles = Object.keys(HEALTH_INFO).filter(k => k !== 'kcal_total').map(k => [k, this.points(k, from, today), this.points(k, prevFrom, prevTo)]).filter(([, c]) => c.length);
+    html += `<div class="h-grid">${tiles.map(([k, c, p]) => this.tile(k, c, p)).join('')}</div>`;
+
+    const sleep = Object.values(this.days.sleep || {}).filter(n => n.date >= from);
+    if (sleep.length) {
+      const staged = sleep.some(n => n.deep || n.rem);
+      const C = {deep: '#5b3fa0', rem: '#9b59b6', light: '#c39bd3', asleep: '#6c7ae0', nap: '#f1c40f'};
+      const bars = sleep.map(n => ({date: n.date, parts: (staged && (n.deep || n.rem) ? [{v: n.deep, color: C.deep}, {v: n.rem, color: C.rem}, {v: n.light, color: C.light}] : [{v: n.value || 0, color: C.asleep}]).concat(n.nap ? [{v: n.nap, color: C.nap}] : [])}));
+      const naps = sleep.filter(n => n.nap);
+      const leg = [];
+      if (staged) leg.push([C.deep, 'profundo'], [C.rem, 'REM'], [C.light, 'ligero']);
+      if (staged && sleep.some(n => n.value && !n.deep && !n.rem)) leg.push([C.asleep, 'sin fases']);
+      if (naps.length) leg.push([C.nap, 'siesta']);
+      html += `<div class="card"><div class="card-title">😴 Sueño</div>${barChart(bars, {from, to: today, fmt: v => hm(v)})}
+        ${leg.length ? `<div class="text-sm" style="display:flex;flex-wrap:wrap;gap:4px 12px;margin-top:6px">${leg.map(([c, l]) => `<span style="color:${c}">■ ${l}</span>`).join('')}</div>` : ''}
+        ${naps.length ? `<div class="flex-between mt-12" style="background:var(--bg3);border-radius:var(--radius-sm);padding:10px 12px"><span class="text-sm">💤 Siestas</span><span class="fw-700">${naps.length} · ${hm(naps.reduce((a, n) => a + n.nap, 0) / naps.length)} de media</span></div>` : ''}</div>`;
+    }
+
+    const steps = this.points('steps', from, today);
+    if (steps.length) {
+      const ma = steps.map(p => { const w = steps.filter(q => q.date > addDays(p.date, -7) && q.date <= p.date); return {date: p.date, v: w.reduce((a, q) => a + q.v, 0) / w.length}; });
+      html += `<div class="card"><div class="card-title">👣 Pasos</div>${barChart(steps.map(p => ({date: p.date, parts: [{v: p.v, color: '#3b82f6'}]})), {from, to: today, fmt: v => v >= 1000 ? Math.round(v / 1000) + 'k' : Math.round(v), line: this.range > 7 ? ma : null})}
+        ${this.range > 7 ? '<div class="text-sm" style="color:var(--gold);margin-top:6px">— media 7 días</div>' : ''}</div>`;
+    }
+
+    // Comido frente a gastado, en medias de 7 días
+    const burned = this.points('kcal_total', from, today);
+    if (burned.length > 1) {
+      const bands = await App.diet.macroBands();
+      const eaten = [];
+      for (let d = from; d <= today; d = addDays(d, 1)) {
+        const day = await App.diet.getDayProtein(d);
+        if (day.items.length && !App.diet.incomplete(day.kcal, bands)) eaten.push({date: d, v: day.kcal});
+      }
+      const roll = arr => arr.map(p => { const w = arr.filter(q => q.date > addDays(p.date, -7) && q.date <= p.date); return {date: p.date, v: Math.round(w.reduce((a, q) => a + q.v, 0) / w.length)}; });
+      html += `<div class="card"><div class="card-title">⚡ ${eaten.length > 1 ? 'Comido y gastado' : 'Kcal gastadas'} (media 7 días)</div>
+        ${lineChart([{name: 'Gastadas (reloj)', color: '#f5a623', points: roll(burned), small: true}].concat(eaten.length > 1 ? [{name: 'Comidas (registradas)', color: '#27ae60', points: roll(eaten), small: true}] : []), {from, to: today, h: 130})}</div>`;
+    }
+
+    const heart = [['resthr', 'Pulso en reposo'], ['hrv', 'HRV'], ['spo2', 'Oxígeno']].map(([k, l]) => [k, l, this.points(k, from, today)]).filter(([, , p]) => p.length > 1);
+    if (heart.length) {
+      html += `<div class="card"><div class="card-title">❤️ Corazón</div>${heart.map(([k, l, p]) => `<div class="text-sm mt-8" style="color:var(--text2)">${l}</div>${lineChart([{name: l, color: HEALTH_INFO[k].color, points: p, small: true}], {from, to: today, h: 90})}`).join('')}</div>`;
+    }
+
+    const hw = (await DB.getAll('workouts')).filter(w => w.hr && w.date >= from).sort((a, b) => b.date.localeCompare(a.date)).slice(0, 6);
+    if (hw.length) {
+      html += `<div class="card"><div class="card-title">💓 Pulso en los entrenos</div>`;
+      hw.forEach(w => {
+        const top = (w.exercises || []).filter(e => w.hr.ex[e.exerciseId]).map(e => ({name: e.name, ...w.hr.ex[e.exerciseId]})).sort((a, b) => b.avg - a.avg).slice(0, 3);
+        html += `<div style="padding:8px 0;border-bottom:1px solid var(--bg3)">
+          <div class="flex-between"><span class="fw-700 text-sm">${w.routineName} <span style="color:var(--text3);font-weight:400">${formatDate(w.date)}</span></span><span class="text-sm" style="color:#e74c3c">♥ ${w.hr.avg} · máx ${w.hr.max}</span></div>
+          ${top.map(e => `<div style="display:flex;align-items:center;gap:8px;margin-top:4px"><span class="text-sm" style="flex:0 0 42%;color:var(--text2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${e.name}</span><div style="flex:1;background:var(--bg3);border-radius:4px;height:8px"><div style="width:${Math.round(e.avg / w.hr.max * 100)}%;background:#e74c3c;height:8px;border-radius:4px"></div></div><span class="text-sm" style="width:28px;text-align:right">${e.avg}</span></div>`).join('')}
+        </div>`;
+      });
+      html += '</div>';
+    }
+    $('pane_salud').innerHTML = html;
+  },
+};
+
+// ============================================================
 // COPIA DE SEGURIDAD
 // ============================================================
 const STORES = ['exercises', 'routines', 'workouts', 'goals', 'metrics', 'settings'];
@@ -5812,8 +6150,8 @@ async function init() {
 
   // App Android: trae los pesajes nuevos al abrir y al volver a la app
   if (NATIVE) {
-    App.scale.sync(false);
-    document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') App.scale.sync(false); });
+    App.scale.sync(false).then(() => App.health.sync(false));
+    document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') App.scale.sync(false).then(() => App.health.sync(false)); });
   }
 
   if ('serviceWorker' in navigator) {
